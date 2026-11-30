@@ -1,12 +1,18 @@
-from flask import Blueprint, jsonify, request
+from datetime import timedelta
+
+from flask import Blueprint, current_app, jsonify, request
 from sqlalchemy import func
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import selectinload
 
-from app.auth.decorators import authorize_branch_access, get_current_user, roles_required
+from app.auth.decorators import (
+    authenticated_required,
+    authorize_branch_access,
+    get_current_user,
+    roles_required,
+)
 from app.extensions import db
-from app.models import Booking, ROOM_STATUSES, Room, RoomCategory
-from app.models.base import utcnow
+from app.models import Booking, Branch, ROOM_STATUSES, Room, RoomCategory
 from app.routes.helpers import (
     get_json_body,
     json_error,
@@ -14,8 +20,26 @@ from app.routes.helpers import (
     parse_int,
     resolve_authorized_branch,
 )
+from app.services.availability import (
+    compute_duration_and_pricing,
+    find_available_rooms,
+    lock_room_for_update,
+    parse_utc_datetime,
+    validate_booking_type,
+    validate_room_booking_consistency,
+)
 
 rooms_bp = Blueprint("rooms", __name__, url_prefix="/api/rooms")
+
+
+def _database_error_response(operation: str):
+    db.session.rollback()
+    current_app.logger.exception("Database error during %s", operation)
+    return json_error(
+        "database_error",
+        "A database error occurred while processing the room request.",
+        503,
+    )
 
 
 def serialize_room(room: Room) -> dict:
@@ -89,63 +113,183 @@ def _resolve_branch_category(raw_category_id, target_branch_id: int):
     return category, None
 
 
-def _validate_room_booking_consistency(
-    room_id: int,
-    target_status: str,
-    target_is_active: bool,
-):
-    """Ensure room status and active flag do not conflict with room bookings."""
-    has_checked_in = (
-        db.session.execute(
-            db.select(Booking.id)
-            .where(Booking.room_id == room_id, Booking.status == "checked_in")
-            .limit(1)
-        ).scalar_one_or_none()
-        is not None
+def _serialize_available_room(
+    room: Room,
+    *,
+    booking_type: str | None = None,
+    check_in_at=None,
+    check_out_at=None,
+) -> dict:
+    """Serialize a bookable available room without exposing internal staff notes."""
+    data = {
+        "id": room.id,
+        "branch_id": room.branch_id,
+        "category_id": room.category_id,
+        "room_number": room.room_number,
+        "floor": room.floor,
+        "status": room.status,
+        "is_active": room.is_active,
+    }
+    if room.category is not None:
+        data["category"] = {
+            "id": room.category.id,
+            "name": room.category.name,
+            "base_hourly_rate": float(room.category.base_hourly_rate),
+            "base_full_day_rate": float(room.category.base_full_day_rate),
+            "max_occupancy": room.category.max_occupancy,
+            "min_booking_hours": room.category.min_booking_hours,
+        }
+    if booking_type is not None and check_in_at is not None and check_out_at is not None:
+        duration_units, unit_rate, estimated_total, pricing_err = compute_duration_and_pricing(
+            booking_type,
+            check_in_at,
+            check_out_at,
+            room,
+        )
+        if pricing_err is None:
+            data["booking_type"] = booking_type
+            data["duration_units"] = duration_units
+            data["unit_rate"] = float(unit_rate)
+            data["estimated_total"] = float(estimated_total)
+    return data
+
+
+@rooms_bp.route("/availability", methods=["GET"])
+@authenticated_required
+def get_room_availability():
+    """Return bookable rooms free of overlapping confirmed/checked_in bookings in [check_in_at, check_out_at)."""
+    user = get_current_user()
+    raw_branch_id = request.args.get("branch_id")
+    scoped_branch_id = None
+
+    if user.role in ("owner", "branch_manager"):
+        branch, branch_err = resolve_authorized_branch(
+            raw_branch_id,
+            user,
+            required_for_owner=False,
+            allow_inactive_for_owner=False,
+        )
+        if branch_err is not None:
+            return branch_err
+        scoped_branch_id = branch.id if branch is not None else None
+    elif user.role == "customer":
+        if raw_branch_id is not None and raw_branch_id != "":
+            parsed_bid, b_err = parse_int(raw_branch_id, "branch_id", required=True, minimum=1)
+            if b_err is not None:
+                return b_err
+            branch = db.session.get(Branch, parsed_bid)
+            if branch is None:
+                return json_error("branch_not_found", "Target branch was not found.", 404)
+            if not branch.is_active:
+                return json_error("branch_inactive", "Target branch is inactive.", 400)
+            scoped_branch_id = branch.id
+    else:
+        return json_error("forbidden", "You do not have permission to view room availability.", 403)
+
+    check_in_at, ci_err = parse_utc_datetime(request.args.get("check_in_at"), "check_in_at")
+    if ci_err is not None:
+        return ci_err
+
+    check_out_at, co_err = parse_utc_datetime(request.args.get("check_out_at"), "check_out_at")
+    if co_err is not None:
+        return co_err
+
+    if check_out_at <= check_in_at:
+        return json_error(
+            "validation_error",
+            "check_out_at must be strictly after check_in_at.",
+            400,
+        )
+
+    booking_type = None
+    duration_units = None
+    raw_type = request.args.get("booking_type")
+    if raw_type is not None and raw_type != "":
+        booking_type, type_err = validate_booking_type(raw_type)
+        if type_err is not None:
+            return type_err
+        delta = check_out_at - check_in_at
+        if booking_type == "hourly":
+            if delta % timedelta(hours=1) != timedelta(0):
+                return json_error(
+                    "validation_error",
+                    "Hourly bookings must have whole-hour durations.",
+                    400,
+                )
+            duration_units = delta // timedelta(hours=1)
+        else:
+            if delta % timedelta(days=1) != timedelta(0):
+                return json_error(
+                    "validation_error",
+                    "Full-day bookings must have durations in whole 24-hour days.",
+                    400,
+                )
+            duration_units = delta // timedelta(days=1)
+
+    category_id, cat_err = parse_int(
+        request.args.get("category_id"),
+        "category_id",
+        required=False,
+        minimum=1,
+    )
+    if cat_err is not None:
+        return cat_err
+
+    room_id, room_err = parse_int(
+        request.args.get("room_id"),
+        "room_id",
+        required=False,
+        minimum=1,
+    )
+    if room_err is not None:
+        return room_err
+
+    if room_id is not None and user.role == "branch_manager":
+        target_room = db.session.get(Room, room_id)
+        if target_room is not None and target_room.branch_id != user.branch_id:
+            return json_error("forbidden", "You do not have access to this branch.", 403)
+
+    guest_count, gc_err = parse_int(
+        request.args.get("guest_count"),
+        "guest_count",
+        required=False,
+        minimum=1,
+    )
+    if gc_err is not None:
+        return gc_err
+
+    available_rooms = find_available_rooms(
+        check_in_at,
+        check_out_at,
+        branch_id=scoped_branch_id,
+        category_id=category_id,
+        room_id=room_id,
+        booking_type=booking_type,
+        duration_units=duration_units,
+        guest_count=guest_count,
     )
 
-    if has_checked_in and target_status != "occupied":
-        return json_error(
-            "booking_conflict",
-            "Cannot change room status away from 'occupied' while a checked-in booking exists.",
-            409,
-        )
-
-    if target_status == "occupied" and not has_checked_in:
-        return json_error(
-            "booking_conflict",
-            "Room cannot be set to 'occupied' without an active checked-in booking.",
-            409,
-        )
-
-    has_upcoming_confirmed = (
-        db.session.execute(
-            db.select(Booking.id)
-            .where(
-                Booking.room_id == room_id,
-                Booking.status == "confirmed",
-                Booking.check_out_at > utcnow(),
-            )
-            .limit(1)
-        ).scalar_one_or_none()
-        is not None
+    return (
+        jsonify(
+            {
+                "check_in_at": check_in_at.isoformat(),
+                "check_out_at": check_out_at.isoformat(),
+                "branch_id": scoped_branch_id,
+                "booking_type": booking_type,
+                "available_count": len(available_rooms),
+                "available_rooms": [
+                    _serialize_available_room(
+                        r,
+                        booking_type=booking_type,
+                        check_in_at=check_in_at,
+                        check_out_at=check_out_at,
+                    )
+                    for r in available_rooms
+                ],
+            }
+        ),
+        200,
     )
-
-    if not target_is_active and (has_checked_in or has_upcoming_confirmed):
-        return json_error(
-            "booking_conflict",
-            "Cannot deactivate room while checked-in or upcoming confirmed bookings exist.",
-            409,
-        )
-
-    if target_status == "out_of_service" and (has_checked_in or has_upcoming_confirmed):
-        return json_error(
-            "booking_conflict",
-            "Cannot set room to 'out_of_service' while checked-in or upcoming confirmed bookings exist.",
-            409,
-        )
-
-    return None
 
 
 @rooms_bp.route("", methods=["GET"])
@@ -327,17 +471,18 @@ def create_room():
 @rooms_bp.route("/<int:room_id>", methods=["PUT"])
 @roles_required("owner", "branch_manager")
 def update_room(room_id: int):
-    """Update room details within an authorized branch."""
+    """Update room details within an authorized branch with Room -> Booking locking."""
     user = get_current_user()
-    room = db.session.get(Room, room_id)
-    if room is None:
+    initial_room = db.session.get(Room, room_id)
+    if initial_room is None:
         return json_error("not_found", "Room was not found.", 404)
 
-    if not authorize_branch_access(room.branch_id, user):
+    if not authorize_branch_access(initial_room.branch_id, user):
         return json_error("forbidden", "You do not have access to this branch.", 403)
 
     payload, err = get_json_body()
     if err is not None:
+        db.session.rollback()
         return err
 
     if "branch_id" in payload and payload.get("branch_id") is not None:
@@ -348,8 +493,10 @@ def update_room(room_id: int):
             minimum=1,
         )
         if b_err is not None:
+            db.session.rollback()
             return b_err
-        if supplied_branch_id != room.branch_id:
+        if supplied_branch_id != initial_room.branch_id:
+            db.session.rollback()
             if user.role == "branch_manager":
                 return json_error("forbidden", "You do not have access to this branch.", 403)
             return json_error(
@@ -358,72 +505,112 @@ def update_room(room_id: int):
                 400,
             )
 
-    if "category_id" in payload:
-        category, cat_err = _resolve_branch_category(payload.get("category_id"), room.branch_id)
-        if cat_err is not None:
-            return cat_err
-        room.category_id = category.id
-        room.category = category
+    category_supplied = "category_id" in payload
+    raw_category_id = payload.get("category_id") if category_supplied else None
 
-    if "room_number" in payload:
-        room_number, num_err = _validate_room_number(payload.get("room_number"))
+    room_number_supplied = "room_number" in payload
+    parsed_room_number = None
+    if room_number_supplied:
+        parsed_room_number, num_err = _validate_room_number(payload.get("room_number"))
         if num_err is not None:
+            db.session.rollback()
             return num_err
-        duplicate = db.session.execute(
-            db.select(Room.id).where(
-                Room.branch_id == room.branch_id,
-                func.lower(Room.room_number) == room_number.lower(),
-                Room.id != room.id,
-            )
-        ).scalar_one_or_none()
-        if duplicate is not None:
-            return json_error(
-                "duplicate_room",
-                "A room with this room_number already exists in this branch.",
-                409,
-            )
-        room.room_number = room_number
 
-    if "floor" in payload:
-        floor, floor_err = parse_int(payload.get("floor"), "floor", required=False)
+    floor_supplied = "floor" in payload
+    parsed_floor = None
+    if floor_supplied:
+        parsed_floor, floor_err = parse_int(payload.get("floor"), "floor", required=False)
         if floor_err is not None:
+            db.session.rollback()
             return floor_err
-        room.floor = floor
 
-    target_status = room.status
-    if "status" in payload:
-        target_status, status_err = _validate_room_status(payload.get("status"))
+    status_supplied = "status" in payload
+    parsed_status = None
+    if status_supplied:
+        parsed_status, status_err = _validate_room_status(payload.get("status"))
         if status_err is not None:
+            db.session.rollback()
             return status_err
 
-    target_is_active = room.is_active
-    if "is_active" in payload:
-        target_is_active, active_err = parse_bool(
+    is_active_supplied = "is_active" in payload
+    parsed_is_active = None
+    if is_active_supplied:
+        parsed_is_active, active_err = parse_bool(
             payload.get("is_active"),
             "is_active",
             allow_null=False,
         )
         if active_err is not None:
+            db.session.rollback()
             return active_err
 
-    conflict_err = _validate_room_booking_consistency(
-        room.id,
-        target_status,
-        target_is_active,
-    )
-    if conflict_err is not None:
-        return conflict_err
-
-    room.status = target_status
-    room.is_active = target_is_active
-
-    if "notes" in payload:
+    notes_supplied = "notes" in payload
+    parsed_notes = None
+    if notes_supplied:
         notes = payload.get("notes")
         if notes is not None and not isinstance(notes, str):
+            db.session.rollback()
             return json_error("validation_error", "notes must be a string.", 400)
-        room.notes = notes.strip() if isinstance(notes, str) else None
+        parsed_notes = notes.strip() if isinstance(notes, str) else None
 
     try:
+        # Lock Room row first (Room -> Booking order) before validating booking consistency
+        room = lock_room_for_update(room_id)
+        if room is None:
+            db.session.rollback()
+            return json_error("not_found", "Room was not found.", 404)
+
+        if not authorize_branch_access(room.branch_id, user):
+            db.session.rollback()
+            return json_error("forbidden", "You do not have access to this branch.", 403)
+
+        if category_supplied:
+            category, cat_err = _resolve_branch_category(raw_category_id, room.branch_id)
+            if cat_err is not None:
+                db.session.rollback()
+                return cat_err
+            room.category_id = category.id
+            room.category = category
+
+        if room_number_supplied:
+            duplicate = db.session.execute(
+                db.select(Room.id).where(
+                    Room.branch_id == room.branch_id,
+                    func.lower(Room.room_number) == parsed_room_number.lower(),
+                    Room.id != room.id,
+                )
+            ).scalar_one_or_none()
+            if duplicate is not None:
+                db.session.rollback()
+                return json_error(
+                    "duplicate_room",
+                    "A room with this room_number already exists in this branch.",
+                    409,
+                )
+            room.room_number = parsed_room_number
+
+        if floor_supplied:
+            room.floor = parsed_floor
+
+        target_status = parsed_status if status_supplied else room.status
+        target_is_active = parsed_is_active if is_active_supplied else room.is_active
+
+        conflict_err = validate_room_booking_consistency(
+            room.id,
+            target_status,
+            target_is_active,
+            lock_rows=True,
+        )
+        if conflict_err is not None:
+            db.session.rollback()
+            return conflict_err
+
+        room.status = target_status
+        room.is_active = target_is_active
+
+        if notes_supplied:
+            room.notes = parsed_notes
+
         db.session.commit()
     except ValueError as exc:
         db.session.rollback()
@@ -435,6 +622,8 @@ def update_room(room_id: int):
             "A room with this room_number already exists in this branch.",
             409,
         )
+    except SQLAlchemyError:
+        return _database_error_response("update_room")
 
     return (
         jsonify(
@@ -450,44 +639,64 @@ def update_room(room_id: int):
 @rooms_bp.route("/<int:room_id>/status", methods=["PATCH"])
 @roles_required("owner", "branch_manager")
 def update_room_status(room_id: int):
-    """Update only a room's operational status (and optional notes)."""
+    """Update only a room's operational status (and optional notes) with Room -> Booking locking."""
     user = get_current_user()
-    room = db.session.get(Room, room_id)
-    if room is None:
+    initial_room = db.session.get(Room, room_id)
+    if initial_room is None:
         return json_error("not_found", "Room was not found.", 404)
 
-    if not authorize_branch_access(room.branch_id, user):
+    if not authorize_branch_access(initial_room.branch_id, user):
         return json_error("forbidden", "You do not have access to this branch.", 403)
 
     payload, err = get_json_body()
     if err is not None:
+        db.session.rollback()
         return err
 
     status, status_err = _validate_room_status(payload.get("status"))
     if status_err is not None:
+        db.session.rollback()
         return status_err
 
-    conflict_err = _validate_room_booking_consistency(
-        room.id,
-        status,
-        room.is_active,
-    )
-    if conflict_err is not None:
-        return conflict_err
-
-    room.status = status
-
-    if "notes" in payload:
+    notes_supplied = "notes" in payload
+    parsed_notes = None
+    if notes_supplied:
         notes = payload.get("notes")
         if notes is not None and not isinstance(notes, str):
+            db.session.rollback()
             return json_error("validation_error", "notes must be a string.", 400)
-        room.notes = notes.strip() if isinstance(notes, str) else None
+        parsed_notes = notes.strip() if isinstance(notes, str) else None
 
     try:
+        room = lock_room_for_update(room_id)
+        if room is None:
+            db.session.rollback()
+            return json_error("not_found", "Room was not found.", 404)
+
+        if not authorize_branch_access(room.branch_id, user):
+            db.session.rollback()
+            return json_error("forbidden", "You do not have access to this branch.", 403)
+
+        conflict_err = validate_room_booking_consistency(
+            room.id,
+            status,
+            room.is_active,
+            lock_rows=True,
+        )
+        if conflict_err is not None:
+            db.session.rollback()
+            return conflict_err
+
+        room.status = status
+        if notes_supplied:
+            room.notes = parsed_notes
+
         db.session.commit()
     except ValueError as exc:
         db.session.rollback()
         return json_error("validation_error", str(exc), 400)
+    except SQLAlchemyError:
+        return _database_error_response("update_room_status")
 
     return (
         jsonify(
@@ -505,24 +714,37 @@ def update_room_status(room_id: int):
 def delete_room(room_id: int):
     """Delete a room only if no bookings reference it."""
     user = get_current_user()
-    room = db.session.get(Room, room_id)
-    if room is None:
+    initial_room = db.session.get(Room, room_id)
+    if initial_room is None:
         return json_error("not_found", "Room was not found.", 404)
 
-    if not authorize_branch_access(room.branch_id, user):
+    if not authorize_branch_access(initial_room.branch_id, user):
         return json_error("forbidden", "You do not have access to this branch.", 403)
 
-    linked_booking = db.session.execute(
-        db.select(Booking.id).where(Booking.room_id == room.id).limit(1)
-    ).scalar_one_or_none()
-    if linked_booking is not None:
-        return json_error(
-            "room_in_use",
-            "Cannot delete room because bookings reference it.",
-            409,
-        )
-
     try:
+        room = lock_room_for_update(room_id)
+        if room is None:
+            db.session.rollback()
+            return json_error("not_found", "Room was not found.", 404)
+
+        if not authorize_branch_access(room.branch_id, user):
+            db.session.rollback()
+            return json_error("forbidden", "You do not have access to this branch.", 403)
+
+        linked_booking = db.session.execute(
+            db.select(Booking.id)
+            .where(Booking.room_id == room.id)
+            .with_for_update()
+            .limit(1)
+        ).scalar_one_or_none()
+        if linked_booking is not None:
+            db.session.rollback()
+            return json_error(
+                "room_in_use",
+                "Cannot delete room because bookings reference it.",
+                409,
+            )
+
         db.session.delete(room)
         db.session.commit()
     except IntegrityError:
@@ -532,5 +754,7 @@ def delete_room(room_id: int):
             "Cannot delete room because it is referenced by existing records.",
             409,
         )
+    except SQLAlchemyError:
+        return _database_error_response("delete_room")
 
     return jsonify({"message": "Room deleted successfully."}), 200
