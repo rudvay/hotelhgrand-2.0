@@ -1,0 +1,197 @@
+import math
+from decimal import Decimal, InvalidOperation
+
+from flask import request
+
+from app.auth.decorators import _error_response
+from app.extensions import db
+from app.models import Branch
+
+INT32_MIN = -2_147_483_648
+INT32_MAX = 2_147_483_647
+MAX_CURRENCY_AMOUNT = Decimal("99999999.99")
+
+
+def json_error(error_code: str, message: str, status_code: int):
+    """Build a consistent JSON error response."""
+    return _error_response(error_code, message, status_code)
+
+
+def get_json_body() -> tuple[dict | None, tuple | None]:
+    """Parse and validate that the request body is a JSON object."""
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return None, json_error(
+            "invalid_request",
+            "Request body must be a valid JSON object.",
+            400,
+        )
+    return payload, None
+
+
+def parse_int(
+    value,
+    field_name: str,
+    *,
+    required: bool = True,
+    minimum: int | None = INT32_MIN,
+    maximum: int | None = INT32_MAX,
+) -> tuple[int | None, tuple | None]:
+    """Parse an integer within signed 32-bit bounds, rejecting booleans and non-integers."""
+    if value is None or value == "":
+        if required:
+            return None, json_error("validation_error", f"{field_name} is required.", 400)
+        return None, None
+
+    if isinstance(value, bool):
+        return None, json_error("validation_error", f"{field_name} must be an integer.", 400)
+
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            return None, json_error("validation_error", f"{field_name} must be an integer.", 400)
+
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None, json_error("validation_error", f"{field_name} must be an integer.", 400)
+
+    if minimum is not None and parsed < minimum:
+        return None, json_error(
+            "validation_error",
+            f"{field_name} must be at least {minimum}.",
+            400,
+        )
+    if maximum is not None and parsed > maximum:
+        return None, json_error(
+            "validation_error",
+            f"{field_name} must not exceed {maximum}.",
+            400,
+        )
+    return parsed, None
+
+
+def parse_non_negative_decimal(value, field_name: str) -> tuple[Decimal | None, tuple | None]:
+    """Parse a Numeric(10, 2) non-negative currency value without silent rounding."""
+    if value is None or value == "" or isinstance(value, bool):
+        return None, json_error(
+            "validation_error",
+            f"{field_name} is required and must be a non-negative number.",
+            400,
+        )
+
+    if isinstance(value, float) and not math.isfinite(value):
+        return None, json_error(
+            "validation_error",
+            f"{field_name} must be a valid number.",
+            400,
+        )
+
+    try:
+        dec = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError):
+        return None, json_error(
+            "validation_error",
+            f"{field_name} must be a valid number.",
+            400,
+        )
+
+    if not dec.is_finite() or dec < Decimal("0"):
+        return None, json_error(
+            "validation_error",
+            f"{field_name} must be greater than or equal to 0.",
+            400,
+        )
+
+    exponent = dec.as_tuple().exponent
+    if isinstance(exponent, int) and exponent < -2:
+        return None, json_error(
+            "validation_error",
+            f"{field_name} must have at most 2 decimal places.",
+            400,
+        )
+
+    if dec > MAX_CURRENCY_AMOUNT:
+        return None, json_error(
+            "validation_error",
+            f"{field_name} must not exceed {MAX_CURRENCY_AMOUNT}.",
+            400,
+        )
+
+    return dec.quantize(Decimal("0.01")), None
+
+
+def parse_positive_decimal(value, field_name: str) -> tuple[Decimal | None, tuple | None]:
+    """Parse a strictly positive Numeric(10, 2) currency value without silent rounding."""
+    dec, err = parse_non_negative_decimal(value, field_name)
+    if err is not None:
+        return None, err
+    if dec <= Decimal("0.00"):
+        return None, json_error(
+            "validation_error",
+            f"{field_name} must be greater than 0.",
+            400,
+        )
+    return dec, None
+
+
+def parse_bool(
+    value,
+    field_name: str,
+    *,
+    allow_null: bool = False,
+) -> tuple[bool | None, tuple | None]:
+    """Parse a boolean from JSON bool or query string ('true'/'false')."""
+    if value is None:
+        if allow_null:
+            return None, None
+        return None, json_error("validation_error", f"{field_name} must be a boolean.", 400)
+    if isinstance(value, bool):
+        return value, None
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ("true", "1"):
+            return True, None
+        if lowered in ("false", "0"):
+            return False, None
+    return None, json_error("validation_error", f"{field_name} must be a boolean.", 400)
+
+
+def resolve_authorized_branch(
+    raw_branch_id,
+    user,
+    *,
+    required_for_owner: bool = True,
+    allow_inactive_for_owner: bool = False,
+):
+    """Resolve and authorize a target branch for owner or branch_manager."""
+    if user.role == "branch_manager":
+        if raw_branch_id is not None and raw_branch_id != "":
+            parsed_id, err = parse_int(raw_branch_id, "branch_id", required=True, minimum=1)
+            if err is not None:
+                return None, err
+            if parsed_id != user.branch_id:
+                return None, json_error(
+                    "forbidden",
+                    "You do not have access to this branch.",
+                    403,
+                )
+        target_branch_id = user.branch_id
+    elif user.role == "owner":
+        if (raw_branch_id is None or raw_branch_id == "") and not required_for_owner:
+            return None, None
+        target_branch_id, err = parse_int(raw_branch_id, "branch_id", required=True, minimum=1)
+        if err is not None:
+            return None, err
+    else:
+        return None, json_error(
+            "forbidden",
+            "You do not have permission to perform this action.",
+            403,
+        )
+
+    branch = db.session.get(Branch, target_branch_id)
+    if branch is None:
+        return None, json_error("branch_not_found", "Target branch was not found.", 404)
+    if not branch.is_active and not (allow_inactive_for_owner and user.role == "owner"):
+        return None, json_error("branch_inactive", "Target branch is inactive.", 400)
+    return branch, None

@@ -1,0 +1,597 @@
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from pathlib import Path
+
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from app import create_app
+from app.extensions import db
+from app.models import Booking, Branch, Room, RoomCategory, User
+
+
+@event.listens_for(Engine, "connect")
+def _enable_sqlite_fk(dbapi_connection, connection_record):
+    if dbapi_connection.__class__.__module__.startswith("sqlite3"):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+
+class TestRoomsAPI(unittest.TestCase):
+    """Isolated tests for room CRUD, status updates, RBAC, validation, and delete guards."""
+
+    def setUp(self):
+        self.app = create_app(
+            {
+                "TESTING": True,
+                "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
+                "SECRET_KEY": "test-flask-secret-key-at-least-32-bytes-long",
+                "JWT_SECRET_KEY": "test-jwt-secret-key-at-least-32-bytes-long",
+            }
+        )
+        self.client = self.app.test_client()
+        self.ctx = self.app.app_context()
+        self.ctx.push()
+        db.create_all()
+
+        self.branch_hyd = Branch(
+            name="HotelHGrand Hyderabad",
+            code="HGR-HYD-01",
+            address="Banjara Hills",
+            city="Hyderabad",
+            state="Telangana",
+            country="India",
+            phone="+91-40-40001001",
+            is_active=True,
+        )
+        self.branch_blr = Branch(
+            name="HotelHGrand Bengaluru",
+            code="HGR-BLR-01",
+            address="Indiranagar",
+            city="Bengaluru",
+            state="Karnataka",
+            country="India",
+            phone="+91-80-40002002",
+            is_active=True,
+        )
+        self.branch_inactive = Branch(
+            name="HotelHGrand Inactive",
+            code="HGR-OFF-01",
+            address="Closed Road",
+            city="Pune",
+            state="Maharashtra",
+            country="India",
+            phone="+91-20-40009999",
+            is_active=False,
+        )
+        db.session.add_all([self.branch_hyd, self.branch_blr, self.branch_inactive])
+        db.session.flush()
+
+        self.cat_hyd = RoomCategory(
+            branch_id=self.branch_hyd.id,
+            name="Deluxe",
+            base_hourly_rate=Decimal("700.00"),
+            base_full_day_rate=Decimal("4200.00"),
+            max_occupancy=2,
+            min_booking_hours=1,
+            is_active=True,
+        )
+        self.cat_hyd_inactive = RoomCategory(
+            branch_id=self.branch_hyd.id,
+            name="Retired",
+            base_hourly_rate=Decimal("500.00"),
+            base_full_day_rate=Decimal("3000.00"),
+            is_active=False,
+        )
+        self.cat_blr = RoomCategory(
+            branch_id=self.branch_blr.id,
+            name="Deluxe",
+            base_hourly_rate=Decimal("850.00"),
+            base_full_day_rate=Decimal("5100.00"),
+            is_active=True,
+        )
+        db.session.add_all([self.cat_hyd, self.cat_hyd_inactive, self.cat_blr])
+        db.session.flush()
+
+        self.owner = self._create_user("owner@hotelhgrand.in", "owner")
+        self.hyd_mgr = self._create_user("hyd@hotelhgrand.in", "branch_manager", self.branch_hyd.id)
+        self.blr_mgr = self._create_user("blr@hotelhgrand.in", "branch_manager", self.branch_blr.id)
+        self.customer = self._create_user("cust@example.com", "customer")
+        db.session.commit()
+
+        self.owner_token = self._login("owner@hotelhgrand.in")
+        self.hyd_token = self._login("hyd@hotelhgrand.in")
+        self.blr_token = self._login("blr@hotelhgrand.in")
+        self.cust_token = self._login("cust@example.com")
+
+    def tearDown(self):
+        db.session.remove()
+        db.drop_all()
+        self.ctx.pop()
+
+    def _create_user(self, email: str, role: str, branch_id=None) -> User:
+        user = User(
+            full_name=email.split("@")[0],
+            email=email,
+            role=role,
+            branch_id=branch_id,
+            is_active=True,
+        )
+        user.set_password("StrongPassword!1")
+        db.session.add(user)
+        db.session.flush()
+        return user
+
+    def _login(self, email: str) -> str:
+        resp = self.client.post(
+            "/api/auth/login",
+            json={"email": email, "password": "StrongPassword!1"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        return resp.get_json()["access_token"]
+
+    def _auth(self, token: str) -> dict:
+        return {"Authorization": f"Bearer {token}"}
+
+    def test_unauthenticated_and_customer_denied(self):
+        self.assertEqual(self.client.get("/api/rooms").status_code, 401)
+        self.assertEqual(
+            self.client.get("/api/rooms", headers=self._auth(self.cust_token)).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/rooms",
+                headers=self._auth(self.cust_token),
+                json={
+                    "branch_id": self.branch_hyd.id,
+                    "category_id": self.cat_hyd.id,
+                    "room_number": "101",
+                },
+            ).status_code,
+            403,
+        )
+
+    def test_owner_room_crud_and_status_patch(self):
+        r1 = self.client.post(
+            "/api/rooms",
+            headers=self._auth(self.owner_token),
+            json={
+                "branch_id": self.branch_hyd.id,
+                "category_id": self.cat_hyd.id,
+                "room_number": "101",
+                "floor": 1,
+                "notes": "Corner view",
+            },
+        )
+        self.assertEqual(r1.status_code, 201)
+        hyd_room = r1.get_json()["room"]
+        self.assertEqual(hyd_room["status"], "available")
+        self.assertEqual(hyd_room["category"]["name"], "Deluxe")
+
+        # Same room_number allowed in a different branch
+        r2 = self.client.post(
+            "/api/rooms",
+            headers=self._auth(self.owner_token),
+            json={
+                "branch_id": self.branch_blr.id,
+                "category_id": self.cat_blr.id,
+                "room_number": "101",
+                "floor": 1,
+            },
+        )
+        self.assertEqual(r2.status_code, 201)
+
+        list_resp = self.client.get("/api/rooms", headers=self._auth(self.owner_token))
+        self.assertEqual(list_resp.status_code, 200)
+        self.assertEqual(len(list_resp.get_json()["rooms"]), 2)
+
+        patch_resp = self.client.patch(
+            f"/api/rooms/{hyd_room['id']}/status",
+            headers=self._auth(self.owner_token),
+            json={"status": "maintenance", "notes": "AC service"},
+        )
+        self.assertEqual(patch_resp.status_code, 200)
+        self.assertEqual(patch_resp.get_json()["room"]["status"], "maintenance")
+        self.assertEqual(patch_resp.get_json()["room"]["notes"], "AC service")
+
+        put_resp = self.client.put(
+            f"/api/rooms/{hyd_room['id']}",
+            headers=self._auth(self.owner_token),
+            json={"room_number": "101A", "floor": 2, "status": "available", "is_active": False},
+        )
+        self.assertEqual(put_resp.status_code, 200)
+        self.assertEqual(put_resp.get_json()["room"]["room_number"], "101A")
+        self.assertFalse(put_resp.get_json()["room"]["is_active"])
+
+        del_resp = self.client.delete(
+            f"/api/rooms/{hyd_room['id']}",
+            headers=self._auth(self.owner_token),
+        )
+        self.assertEqual(del_resp.status_code, 200)
+
+    def test_branch_manager_isolation_and_cross_branch_denial(self):
+        created = self.client.post(
+            "/api/rooms",
+            headers=self._auth(self.hyd_token),
+            json={
+                "category_id": self.cat_hyd.id,
+                "room_number": "201",
+                "floor": 2,
+            },
+        )
+        self.assertEqual(created.status_code, 201)
+        hyd_room_id = created.get_json()["room"]["id"]
+
+        # Manager cannot create in another branch
+        cross_create = self.client.post(
+            "/api/rooms",
+            headers=self._auth(self.hyd_token),
+            json={
+                "branch_id": self.branch_blr.id,
+                "category_id": self.cat_blr.id,
+                "room_number": "202",
+            },
+        )
+        self.assertEqual(cross_create.status_code, 403)
+
+        # BLR manager cannot list HYD, view, update, patch status, or delete HYD room
+        self.assertEqual(
+            self.client.get(
+                f"/api/rooms?branch_id={self.branch_hyd.id}",
+                headers=self._auth(self.blr_token),
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get(
+                f"/api/rooms/{hyd_room_id}",
+                headers=self._auth(self.blr_token),
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.put(
+                f"/api/rooms/{hyd_room_id}",
+                headers=self._auth(self.blr_token),
+                json={"floor": 5},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.patch(
+                f"/api/rooms/{hyd_room_id}/status",
+                headers=self._auth(self.blr_token),
+                json={"status": "out_of_service"},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.delete(
+                f"/api/rooms/{hyd_room_id}",
+                headers=self._auth(self.blr_token),
+            ).status_code,
+            403,
+        )
+
+        # HYD manager can list & patch status of their own room
+        hyd_list = self.client.get("/api/rooms", headers=self._auth(self.hyd_token))
+        self.assertEqual(hyd_list.status_code, 200)
+        self.assertEqual(len(hyd_list.get_json()["rooms"]), 1)
+
+        hyd_patch = self.client.patch(
+            f"/api/rooms/{hyd_room_id}/status",
+            headers=self._auth(self.hyd_token),
+            json={"status": "maintenance"},
+        )
+        self.assertEqual(hyd_patch.status_code, 200)
+
+    def test_validation_duplicates_and_booking_delete_protection(self):
+        # Cross-branch category rejected
+        self.assertEqual(
+            self.client.post(
+                "/api/rooms",
+                headers=self._auth(self.owner_token),
+                json={
+                    "branch_id": self.branch_hyd.id,
+                    "category_id": self.cat_blr.id,
+                    "room_number": "301",
+                },
+            ).status_code,
+            400,
+        )
+
+        # Inactive branch or inactive category rejected
+        self.assertEqual(
+            self.client.post(
+                "/api/rooms",
+                headers=self._auth(self.owner_token),
+                json={
+                    "branch_id": self.branch_inactive.id,
+                    "category_id": self.cat_hyd.id,
+                    "room_number": "301",
+                },
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/rooms",
+                headers=self._auth(self.owner_token),
+                json={
+                    "branch_id": self.branch_hyd.id,
+                    "category_id": self.cat_hyd_inactive.id,
+                    "room_number": "301",
+                },
+            ).status_code,
+            400,
+        )
+
+        # Invalid status rejected
+        self.assertEqual(
+            self.client.post(
+                "/api/rooms",
+                headers=self._auth(self.owner_token),
+                json={
+                    "branch_id": self.branch_hyd.id,
+                    "category_id": self.cat_hyd.id,
+                    "room_number": "301",
+                    "status": "cleaning",
+                },
+            ).status_code,
+            400,
+        )
+
+        created = self.client.post(
+            "/api/rooms",
+            headers=self._auth(self.owner_token),
+            json={
+                "branch_id": self.branch_hyd.id,
+                "category_id": self.cat_hyd.id,
+                "room_number": "301",
+            },
+        )
+        self.assertEqual(created.status_code, 201)
+        room_id = created.get_json()["room"]["id"]
+
+        # Duplicate room_number within branch rejected (409)
+        dup = self.client.post(
+            "/api/rooms",
+            headers=self._auth(self.owner_token),
+            json={
+                "branch_id": self.branch_hyd.id,
+                "category_id": self.cat_hyd.id,
+                "room_number": "301",
+            },
+        )
+        self.assertEqual(dup.status_code, 409)
+
+        # Invalid status on PATCH rejected
+        self.assertEqual(
+            self.client.patch(
+                f"/api/rooms/{room_id}/status",
+                headers=self._auth(self.owner_token),
+                json={"status": "invalid_status"},
+            ).status_code,
+            400,
+        )
+
+        # Room referenced by a booking cannot be deleted
+        now = datetime(2026, 12, 5, 10, 0, tzinfo=timezone.utc)
+        booking = Booking(
+            booking_reference="HGR-BK-301",
+            branch_id=self.branch_hyd.id,
+            room_id=room_id,
+            user_id=self.customer.id,
+            booking_type="hourly",
+            status="confirmed",
+            check_in_at=now,
+            check_out_at=now + timedelta(hours=2),
+            guest_count=1,
+            duration_units=2,
+            unit_rate=Decimal("700.00"),
+            total_amount=Decimal("1400.00"),
+        )
+        db.session.add(booking)
+        db.session.commit()
+
+        blocked_delete = self.client.delete(
+            f"/api/rooms/{room_id}",
+            headers=self._auth(self.owner_token),
+        )
+        self.assertEqual(blocked_delete.status_code, 409)
+        self.assertIsNotNone(db.session.get(Room, room_id))
+
+    def test_booking_consistency_int_overflow_null_case_dup_and_inactive_branch_get(self):
+        # Cannot create room with status='occupied'
+        occ_create = self.client.post(
+            "/api/rooms",
+            headers=self._auth(self.owner_token),
+            json={
+                "branch_id": self.branch_hyd.id,
+                "category_id": self.cat_hyd.id,
+                "room_number": "401",
+                "status": "occupied",
+            },
+        )
+        self.assertEqual(occ_create.status_code, 409)
+
+        # Explicit is_active: null rejected on POST; integer overflow rejected on floor
+        null_post = self.client.post(
+            "/api/rooms",
+            headers=self._auth(self.owner_token),
+            json={
+                "branch_id": self.branch_hyd.id,
+                "category_id": self.cat_hyd.id,
+                "room_number": "401",
+                "is_active": None,
+            },
+        )
+        self.assertEqual(null_post.status_code, 400)
+
+        overflow_floor = self.client.post(
+            "/api/rooms",
+            headers=self._auth(self.owner_token),
+            json={
+                "branch_id": self.branch_hyd.id,
+                "category_id": self.cat_hyd.id,
+                "room_number": "401",
+                "floor": 999999999999,
+            },
+        )
+        self.assertEqual(overflow_floor.status_code, 400)
+
+        created = self.client.post(
+            "/api/rooms",
+            headers=self._auth(self.owner_token),
+            json={
+                "branch_id": self.branch_hyd.id,
+                "category_id": self.cat_hyd.id,
+                "room_number": "401A",
+                "floor": 4,
+            },
+        )
+        self.assertEqual(created.status_code, 201)
+        room_id = created.get_json()["room"]["id"]
+
+        # Case-insensitive duplicate room_number rejected (409)
+        case_dup = self.client.post(
+            "/api/rooms",
+            headers=self._auth(self.owner_token),
+            json={
+                "branch_id": self.branch_hyd.id,
+                "category_id": self.cat_hyd.id,
+                "room_number": "401a",
+            },
+        )
+        self.assertEqual(case_dup.status_code, 409)
+
+        # Cannot set occupied without a checked-in booking (409)
+        no_checkin_occ = self.client.patch(
+            f"/api/rooms/{room_id}/status",
+            headers=self._auth(self.owner_token),
+            json={"status": "occupied"},
+        )
+        self.assertEqual(no_checkin_occ.status_code, 409)
+
+        # Upcoming confirmed booking blocks out_of_service and deactivation (409)
+        future_start = datetime.now(timezone.utc) + timedelta(hours=4)
+        confirmed_booking = Booking(
+            booking_reference="HGR-CONF-401",
+            branch_id=self.branch_hyd.id,
+            room_id=room_id,
+            user_id=self.customer.id,
+            booking_type="hourly",
+            status="confirmed",
+            check_in_at=future_start,
+            check_out_at=future_start + timedelta(hours=2),
+            guest_count=1,
+            duration_units=2,
+            unit_rate=Decimal("700.00"),
+            total_amount=Decimal("1400.00"),
+        )
+        db.session.add(confirmed_booking)
+        db.session.commit()
+
+        self.assertEqual(
+            self.client.patch(
+                f"/api/rooms/{room_id}/status",
+                headers=self._auth(self.owner_token),
+                json={"status": "out_of_service"},
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.put(
+                f"/api/rooms/{room_id}",
+                headers=self._auth(self.owner_token),
+                json={"is_active": False},
+            ).status_code,
+            409,
+        )
+
+        # Checked-in booking allows occupied, blocks changing away from occupied & deactivation
+        confirmed_booking.status = "checked_in"
+        db.session.commit()
+
+        self.assertEqual(
+            self.client.patch(
+                f"/api/rooms/{room_id}/status",
+                headers=self._auth(self.owner_token),
+                json={"status": "occupied"},
+            ).status_code,
+            200,
+        )
+        for unsafe_status in ("available", "maintenance", "out_of_service"):
+            self.assertEqual(
+                self.client.patch(
+                    f"/api/rooms/{room_id}/status",
+                    headers=self._auth(self.owner_token),
+                    json={"status": unsafe_status},
+                ).status_code,
+                409,
+            )
+        self.assertEqual(
+            self.client.put(
+                f"/api/rooms/{room_id}",
+                headers=self._auth(self.owner_token),
+                json={"is_active": False},
+            ).status_code,
+            409,
+        )
+
+        # Once checked_out, room can transition back to available and be deactivated
+        confirmed_booking.status = "checked_out"
+        db.session.commit()
+        self.assertEqual(
+            self.client.put(
+                f"/api/rooms/{room_id}",
+                headers=self._auth(self.owner_token),
+                json={"status": "available", "is_active": False},
+            ).status_code,
+            200,
+        )
+
+        # Owner can filter historical rooms in an inactive branch via GET
+        hist_cat = RoomCategory(
+            branch_id=self.branch_inactive.id,
+            name="OldCat",
+            base_hourly_rate=Decimal("300.00"),
+            base_full_day_rate=Decimal("1800.00"),
+        )
+        db.session.add(hist_cat)
+        db.session.flush()
+        hist_room = Room(
+            branch_id=self.branch_inactive.id,
+            category_id=hist_cat.id,
+            room_number="001",
+        )
+        db.session.add(hist_room)
+        db.session.commit()
+
+        owner_hist = self.client.get(
+            f"/api/rooms?branch_id={self.branch_inactive.id}",
+            headers=self._auth(self.owner_token),
+        )
+        self.assertEqual(owner_hist.status_code, 200)
+        self.assertEqual(len(owner_hist.get_json()["rooms"]), 1)
+        self.assertEqual(owner_hist.get_json()["rooms"][0]["room_number"], "001")
+
+        self.assertEqual(
+            self.client.get(
+                f"/api/rooms?branch_id={self.branch_inactive.id}",
+                headers=self._auth(self.hyd_token),
+            ).status_code,
+            403,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
