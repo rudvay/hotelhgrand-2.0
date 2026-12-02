@@ -1,11 +1,12 @@
 from decimal import Decimal
 
-from sqlalchemy import CheckConstraint, Index, text
+from sqlalchemy import CheckConstraint, Index, inspect as sa_inspect, text
 
 from app.extensions import db
 from app.models.base import TimestampMixin, assert_same_branch, resolve_related_instance
 
 BOOKING_TYPES = ("hourly", "full_day")
+BOOKING_SOURCES = ("online", "offline", "walk_in")
 BOOKING_STATUSES = (
     "pending",
     "confirmed",
@@ -36,6 +37,10 @@ class Booking(TimestampMixin, db.Model):
         CheckConstraint(
             "booking_type IN ('hourly', 'full_day')",
             name="ck_bookings_type_valid",
+        ),
+        CheckConstraint(
+            "booking_source IN ('online', 'offline', 'walk_in')",
+            name="ck_bookings_source_valid",
         ),
         CheckConstraint(
             "status IN ('pending', 'confirmed', 'checked_in', 'checked_out', 'cancelled', 'no_show')",
@@ -84,6 +89,13 @@ class Booking(TimestampMixin, db.Model):
         index=True,
     )
     booking_type = db.Column(db.String(20), nullable=False)
+    booking_source = db.Column(
+        db.String(20),
+        nullable=False,
+        default="online",
+        server_default="online",
+        index=True,
+    )
     status = db.Column(
         db.String(30),
         nullable=False,
@@ -149,6 +161,14 @@ class Booking(TimestampMixin, db.Model):
         if self.booking_type not in BOOKING_TYPES:
             raise ValueError(
                 f"Invalid booking_type {self.booking_type!r}. Must be one of {BOOKING_TYPES}."
+            )
+
+        if self.booking_source is None and sa_inspect(self).persistent:
+            raise ValueError("Booking 'booking_source' cannot be None.")
+        booking_source = self.booking_source if self.booking_source is not None else "online"
+        if booking_source not in BOOKING_SOURCES:
+            raise ValueError(
+                f"Invalid booking_source {booking_source!r}. Must be one of {BOOKING_SOURCES}."
             )
 
         status = self.status if self.status is not None else "pending"

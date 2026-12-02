@@ -1025,6 +1025,52 @@ class TestAvailabilityAndDoubleBookingPrevention(unittest.TestCase):
         ).get_json()
         self.assertEqual(blocked["available_count"], 0)
 
+    def test_cleaning_rooms_excluded_from_availability_and_bookings(self):
+        self.room_hyd_102.status = "cleaning"
+        db.session.commit()
+
+        t_in = datetime(2026, 12, 30, 10, 0, tzinfo=timezone.utc)
+        t_out = t_in + timedelta(hours=2)
+
+        # Direct availability search for the cleaning room returns 0
+        avail = self.client.get(
+            self._avail_url(
+                room_id=self.room_hyd_102.id,
+                booking_type="hourly",
+                check_in_at=t_in.isoformat(),
+                check_out_at=t_out.isoformat(),
+            ),
+            headers=self._auth(self.cust1_tok),
+        ).get_json()
+        self.assertEqual(avail["available_count"], 0)
+
+        # Public availability also excludes cleaning room
+        pub_query = urlencode(
+            {
+                "room_id": self.room_hyd_102.id,
+                "booking_type": "hourly",
+                "check_in_at": t_in.isoformat(),
+                "check_out_at": t_out.isoformat(),
+            }
+        )
+        pub_resp = self.client.get(f"/api/public/availability?{pub_query}")
+        self.assertEqual(pub_resp.status_code, 200)
+        self.assertEqual(pub_resp.get_json()["available_count"], 0)
+
+        # Booking creation on a cleaning room fails with 409 room_unavailable
+        bk_resp = self.client.post(
+            "/api/bookings",
+            headers=self._auth(self.cust1_tok),
+            json={
+                "room_id": self.room_hyd_102.id,
+                "booking_type": "hourly",
+                "check_in_at": t_in.isoformat(),
+                "check_out_at": t_out.isoformat(),
+            },
+        )
+        self.assertEqual(bk_resp.status_code, 409)
+        self.assertEqual(bk_resp.get_json()["error"], "room_unavailable")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

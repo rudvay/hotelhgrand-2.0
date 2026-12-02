@@ -11,7 +11,7 @@ from app.models.base import utcnow
 
 MAX_CURRENCY_AMOUNT = Decimal("99999999.99")
 BLOCKING_BOOKING_STATUSES = ("confirmed", "checked_in")
-UNBOOKABLE_ROOM_STATUSES = ("maintenance", "out_of_service")
+UNBOOKABLE_ROOM_STATUSES = ("cleaning", "maintenance", "out_of_service")
 
 
 def parse_utc_datetime(value, field_name: str) -> tuple[datetime | None, tuple | None]:

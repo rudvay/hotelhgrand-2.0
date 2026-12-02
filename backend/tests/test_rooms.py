@@ -343,11 +343,25 @@ class TestRoomsAPI(unittest.TestCase):
                     "branch_id": self.branch_hyd.id,
                     "category_id": self.cat_hyd.id,
                     "room_number": "301",
-                    "status": "cleaning",
+                    "status": "renovating",
                 },
             ).status_code,
             400,
         )
+
+        # 'cleaning' status is valid
+        cleaning_resp = self.client.post(
+            "/api/rooms",
+            headers=self._auth(self.owner_token),
+            json={
+                "branch_id": self.branch_hyd.id,
+                "category_id": self.cat_hyd.id,
+                "room_number": "300C",
+                "status": "cleaning",
+            },
+        )
+        self.assertEqual(cleaning_resp.status_code, 201)
+        self.assertEqual(cleaning_resp.get_json()["room"]["status"], "cleaning")
 
         created = self.client.post(
             "/api/rooms",

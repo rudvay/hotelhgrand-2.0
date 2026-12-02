@@ -7,7 +7,7 @@ from sqlalchemy.types import TypeDecorator
 from app.extensions import db
 from app.models.base import TimestampMixin, assert_same_branch, resolve_related_instance
 
-ROOM_STATUSES = ("available", "occupied", "maintenance", "out_of_service")
+ROOM_STATUSES = ("available", "occupied", "cleaning", "maintenance", "out_of_service")
 MAX_AMENITIES_COUNT = 30
 MAX_AMENITY_LENGTH = 50
 
@@ -95,7 +95,7 @@ class Room(TimestampMixin, db.Model):
     __table_args__ = (
         UniqueConstraint("branch_id", "room_number", name="uq_room_branch_number"),
         CheckConstraint(
-            "status IN ('available', 'occupied', 'maintenance', 'out_of_service')",
+            "status IN ('available', 'occupied', 'cleaning', 'maintenance', 'out_of_service')",
             name="ck_rooms_status_valid",
         ),
         CheckConstraint(

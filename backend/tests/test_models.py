@@ -599,6 +599,111 @@ class TestHotelModels(unittest.TestCase):
         self.assertEqual(overridden_room.category_id, self.cat_a.id)
         self.assertEqual(overridden_room.branch_id, self.branch_a.id)
 
+    def test_room_cleaning_status_valid_and_invalid_rejected(self):
+        cleaning_room = Room(
+            branch_id=self.branch_a.id,
+            category_id=self.cat_a.id,
+            room_number="108",
+            status="cleaning",
+        )
+        db.session.add(cleaning_room)
+        db.session.commit()
+        self.assertEqual(db.session.get(Room, cleaning_room.id).status, "cleaning")
+
+        # Invalid status rejected at model validation and DB constraint levels
+        bad_room = Room(
+            branch_id=self.branch_a.id,
+            category_id=self.cat_a.id,
+            room_number="109",
+            status="renovating",
+        )
+        db.session.add(bad_room)
+        with self.assertRaises(ValueError):
+            db.session.flush()
+        db.session.rollback()
+
+        with self.assertRaises(IntegrityError):
+            db.session.execute(
+                text("UPDATE rooms SET status = 'renovating' WHERE id = :rid"),
+                {"rid": cleaning_room.id},
+            )
+        db.session.rollback()
+
+    def test_booking_source_default_valid_values_and_rejection(self):
+        t0 = datetime(2026, 12, 10, 10, 0, tzinfo=timezone.utc)
+
+        # Default booking_source is 'online'
+        default_booking = Booking(
+            booking_reference="HGR-SRC-DEF",
+            branch_id=self.branch_a.id,
+            room_id=self.room_a.id,
+            user_id=self.customer.id,
+            booking_type="hourly",
+            check_in_at=t0,
+            check_out_at=t0 + timedelta(hours=2),
+            guest_count=1,
+            duration_units=2,
+            unit_rate=Decimal("750.00"),
+            total_amount=Decimal("1500.00"),
+        )
+        db.session.add(default_booking)
+        db.session.commit()
+        self.assertEqual(db.session.get(Booking, default_booking.id).booking_source, "online")
+
+        # All three valid booking sources accepted
+        for idx, source in enumerate(("online", "offline", "walk_in"), start=1):
+            b = Booking(
+                booking_reference=f"HGR-SRC-{idx}",
+                branch_id=self.branch_a.id,
+                room_id=self.room_a.id,
+                user_id=self.customer.id,
+                booking_type="hourly",
+                booking_source=source,
+                check_in_at=t0 + timedelta(hours=3 * idx),
+                check_out_at=t0 + timedelta(hours=3 * idx + 2),
+                guest_count=1,
+                duration_units=2,
+                unit_rate=Decimal("750.00"),
+                total_amount=Decimal("1500.00"),
+            )
+            db.session.add(b)
+        db.session.commit()
+
+        # Invalid booking_source rejected by model validation and DB check constraint
+        for bad_source in ("phone_hack", "", None):
+            if bad_source is None:
+                # Persistent booking cannot have booking_source set to None
+                default_booking.booking_source = None
+                with self.assertRaises(ValueError):
+                    db.session.flush()
+                db.session.rollback()
+                continue
+            bad_booking = Booking(
+                booking_reference="HGR-SRC-BAD",
+                branch_id=self.branch_a.id,
+                room_id=self.room_a.id,
+                user_id=self.customer.id,
+                booking_type="hourly",
+                booking_source=bad_source,
+                check_in_at=t0 + timedelta(days=2),
+                check_out_at=t0 + timedelta(days=2, hours=2),
+                guest_count=1,
+                duration_units=2,
+                unit_rate=Decimal("750.00"),
+                total_amount=Decimal("1500.00"),
+            )
+            db.session.add(bad_booking)
+            with self.assertRaises(ValueError):
+                db.session.flush()
+            db.session.rollback()
+
+        with self.assertRaises(IntegrityError):
+            db.session.execute(
+                text("UPDATE bookings SET booking_source = 'invalid_src' WHERE id = :bid"),
+                {"bid": default_booking.id},
+            )
+        db.session.rollback()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
