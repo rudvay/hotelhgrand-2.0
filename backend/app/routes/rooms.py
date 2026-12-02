@@ -1,4 +1,5 @@
 from datetime import timedelta
+from decimal import Decimal
 
 from flask import Blueprint, current_app, jsonify, request
 from sqlalchemy import func
@@ -13,11 +14,14 @@ from app.auth.decorators import (
 )
 from app.extensions import db
 from app.models import Booking, Branch, ROOM_STATUSES, Room, RoomCategory
+from app.models.room import normalize_amenities
 from app.routes.helpers import (
     get_json_body,
     json_error,
     parse_bool,
     parse_int,
+    parse_optional_bool_query,
+    parse_optional_non_negative_decimal,
     resolve_authorized_branch,
 )
 from app.services.availability import (
@@ -42,6 +46,12 @@ def _database_error_response(operation: str):
     )
 
 
+def _to_optional_money_float(value) -> float | None:
+    if value is None:
+        return None
+    return float(Decimal(str(value)).quantize(Decimal("0.01")))
+
+
 def serialize_room(room: Room) -> dict:
     """Serialize a Room model into a JSON-safe dictionary."""
     data = {
@@ -52,6 +62,16 @@ def serialize_room(room: Room) -> dict:
         "floor": room.floor,
         "status": room.status,
         "is_active": room.is_active,
+        "is_ac": bool(room.is_ac),
+        "amenities": list(room.amenities) if room.amenities else [],
+        "hourly_rate": _to_optional_money_float(room.hourly_rate),
+        "full_day_rate": _to_optional_money_float(room.full_day_rate),
+        "min_booking_hours": room.min_booking_hours,
+        "max_occupancy": room.max_occupancy,
+        "effective_hourly_rate": _to_optional_money_float(room.effective_hourly_rate),
+        "effective_full_day_rate": _to_optional_money_float(room.effective_full_day_rate),
+        "effective_min_booking_hours": room.effective_min_booking_hours,
+        "effective_max_occupancy": room.effective_max_occupancy,
         "notes": room.notes,
         "created_at": room.created_at.isoformat() if room.created_at else None,
         "updated_at": room.updated_at.isoformat() if room.updated_at else None,
@@ -60,11 +80,70 @@ def serialize_room(room: Room) -> dict:
         data["category"] = {
             "id": room.category.id,
             "name": room.category.name,
+            "description": room.category.description,
             "base_hourly_rate": float(room.category.base_hourly_rate),
             "base_full_day_rate": float(room.category.base_full_day_rate),
             "max_occupancy": room.category.max_occupancy,
+            "min_booking_hours": room.category.min_booking_hours,
+        }
+    if room.branch is not None:
+        data["branch"] = {
+            "id": room.branch.id,
+            "name": room.branch.name,
+            "code": room.branch.code,
+            "city": room.branch.city,
         }
     return data
+
+
+def _parse_amenities_field(raw_amenities) -> tuple[list[str] | None, tuple | None]:
+    try:
+        return normalize_amenities(raw_amenities), None
+    except ValueError as exc:
+        return None, json_error("validation_error", str(exc), 400)
+
+
+def _parse_room_inventory_overrides(
+    payload: dict, *, is_create: bool
+) -> tuple[dict | None, tuple | None]:
+    """Parse is_ac, amenities, and optional pricing/occupancy/duration overrides."""
+    parsed: dict = {}
+
+    if "is_ac" in payload:
+        is_ac, ac_err = parse_bool(payload.get("is_ac"), "is_ac", allow_null=False)
+        if ac_err is not None:
+            return None, ac_err
+        parsed["is_ac"] = is_ac
+    elif is_create:
+        parsed["is_ac"] = True
+
+    if "amenities" in payload:
+        amenities, amen_err = _parse_amenities_field(payload.get("amenities"))
+        if amen_err is not None:
+            return None, amen_err
+        parsed["amenities"] = amenities
+    elif is_create:
+        parsed["amenities"] = []
+
+    for rate_field in ("hourly_rate", "full_day_rate"):
+        if rate_field in payload:
+            rate_val, rate_err = parse_optional_non_negative_decimal(
+                payload.get(rate_field), rate_field
+            )
+            if rate_err is not None:
+                return None, rate_err
+            parsed[rate_field] = rate_val
+
+    for int_field in ("min_booking_hours", "max_occupancy"):
+        if int_field in payload:
+            int_val, int_err = parse_int(
+                payload.get(int_field), int_field, required=False, minimum=1
+            )
+            if int_err is not None:
+                return None, int_err
+            parsed[int_field] = int_val
+
+    return parsed, None
 
 
 def _validate_room_number(raw_room_number) -> tuple[str | None, tuple | None]:
@@ -129,6 +208,12 @@ def _serialize_available_room(
         "floor": room.floor,
         "status": room.status,
         "is_active": room.is_active,
+        "is_ac": bool(room.is_ac),
+        "amenities": list(room.amenities) if room.amenities else [],
+        "effective_hourly_rate": _to_optional_money_float(room.effective_hourly_rate),
+        "effective_full_day_rate": _to_optional_money_float(room.effective_full_day_rate),
+        "effective_min_booking_hours": room.effective_min_booking_hours,
+        "effective_max_occupancy": room.effective_max_occupancy,
     }
     if room.category is not None:
         data["category"] = {
@@ -258,6 +343,10 @@ def get_room_availability():
     if gc_err is not None:
         return gc_err
 
+    is_ac_filter, ac_err = parse_optional_bool_query(request.args.get("is_ac"), "is_ac")
+    if ac_err is not None:
+        return ac_err
+
     available_rooms = find_available_rooms(
         check_in_at,
         check_out_at,
@@ -267,6 +356,7 @@ def get_room_availability():
         booking_type=booking_type,
         duration_units=duration_units,
         guest_count=guest_count,
+        is_ac=is_ac_filter,
     )
 
     return (
@@ -330,9 +420,16 @@ def list_rooms():
     if bool_err is not None:
         return bool_err
 
+    is_ac_filter, ac_err = parse_optional_bool_query(
+        request.args.get("is_ac"),
+        "is_ac",
+    )
+    if ac_err is not None:
+        return ac_err
+
     stmt = (
         db.select(Room)
-        .options(selectinload(Room.category))
+        .options(selectinload(Room.category), selectinload(Room.branch))
         .order_by(Room.branch_id, Room.room_number)
     )
     if branch is not None:
@@ -343,6 +440,8 @@ def list_rooms():
         stmt = stmt.where(Room.status == status_filter)
     if is_active_filter is not None:
         stmt = stmt.where(Room.is_active == is_active_filter)
+    if is_ac_filter is not None:
+        stmt = stmt.where(Room.is_ac == is_ac_filter)
 
     rooms = db.session.execute(stmt).scalars().all()
     return jsonify({"rooms": [serialize_room(r) for r in rooms]}), 200
@@ -353,7 +452,11 @@ def list_rooms():
 def get_room(room_id: int):
     """Fetch a single room if authorized for its branch."""
     user = get_current_user()
-    room = db.session.get(Room, room_id)
+    room = db.session.execute(
+        db.select(Room)
+        .options(selectinload(Room.category), selectinload(Room.branch))
+        .where(Room.id == room_id)
+    ).scalar_one_or_none()
     if room is None:
         return json_error("not_found", "Room was not found.", 404)
 
@@ -420,6 +523,10 @@ def create_room():
     if notes is not None and not isinstance(notes, str):
         return json_error("validation_error", "notes must be a string.", 400)
 
+    inventory_fields, inv_err = _parse_room_inventory_overrides(payload, is_create=True)
+    if inv_err is not None:
+        return inv_err
+
     duplicate = db.session.execute(
         db.select(Room.id).where(
             Room.branch_id == branch.id,
@@ -441,7 +548,10 @@ def create_room():
         status=status,
         is_active=is_active,
         notes=notes.strip() if isinstance(notes, str) else None,
+        **inventory_fields,
     )
+    room.branch = branch
+    room.category = category
 
     try:
         db.session.add(room)
@@ -553,6 +663,11 @@ def update_room(room_id: int):
             return json_error("validation_error", "notes must be a string.", 400)
         parsed_notes = notes.strip() if isinstance(notes, str) else None
 
+    inventory_fields, inv_err = _parse_room_inventory_overrides(payload, is_create=False)
+    if inv_err is not None:
+        db.session.rollback()
+        return inv_err
+
     try:
         # Lock Room row first (Room -> Booking order) before validating booking consistency
         room = lock_room_for_update(room_id)
@@ -610,6 +725,9 @@ def update_room(room_id: int):
 
         if notes_supplied:
             room.notes = parsed_notes
+
+        for field_name, field_value in inventory_fields.items():
+            setattr(room, field_name, field_value)
 
         db.session.commit()
     except ValueError as exc:

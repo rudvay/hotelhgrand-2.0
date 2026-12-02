@@ -6,7 +6,7 @@ from sqlalchemy.orm import selectinload
 
 from app.extensions import db
 from app.models import Branch, Room, RoomCategory
-from app.routes.helpers import json_error, parse_int
+from app.routes.helpers import json_error, parse_int, parse_optional_bool_query
 from app.services.availability import (
     compute_duration_and_pricing,
     find_available_rooms,
@@ -41,13 +41,27 @@ def _serialize_public_branch(branch: Branch) -> dict:
 
 
 def _serialize_public_room(room: Room) -> dict:
-    """Serialize an eligible Room with safe category and branch summaries only."""
+    """Serialize an eligible Room with safe category, inventory, and branch summaries only."""
     data = {
         "id": room.id,
         "branch_id": room.branch_id,
         "category_id": room.category_id,
         "room_number": room.room_number,
         "floor": room.floor,
+        "is_ac": bool(room.is_ac),
+        "amenities": list(room.amenities) if room.amenities else [],
+        "effective_hourly_rate": (
+            _to_money_float(room.effective_hourly_rate)
+            if room.effective_hourly_rate is not None
+            else None
+        ),
+        "effective_full_day_rate": (
+            _to_money_float(room.effective_full_day_rate)
+            if room.effective_full_day_rate is not None
+            else None
+        ),
+        "effective_min_booking_hours": room.effective_min_booking_hours,
+        "effective_max_occupancy": room.effective_max_occupancy,
     }
     if room.category is not None:
         data["category"] = {
@@ -139,6 +153,10 @@ def list_public_rooms():
     if cat_err is not None:
         return cat_err
 
+    is_ac_filter, ac_err = parse_optional_bool_query(request.args.get("is_ac"), "is_ac")
+    if ac_err is not None:
+        return ac_err
+
     stmt = (
         db.select(Room)
         .join(Branch, Room.branch_id == Branch.id)
@@ -157,6 +175,8 @@ def list_public_rooms():
         stmt = stmt.where(Room.branch_id == branch_id)
     if category_id is not None:
         stmt = stmt.where(Room.category_id == category_id)
+    if is_ac_filter is not None:
+        stmt = stmt.where(Room.is_ac == is_ac_filter)
 
     rooms = db.session.execute(stmt).scalars().all()
     return jsonify({"rooms": [_serialize_public_room(r) for r in rooms]}), 200
@@ -266,6 +286,10 @@ def get_public_availability():
     if gc_err is not None:
         return gc_err
 
+    is_ac_filter, ac_err = parse_optional_bool_query(request.args.get("is_ac"), "is_ac")
+    if ac_err is not None:
+        return ac_err
+
     available_rooms = find_available_rooms(
         check_in_at,
         check_out_at,
@@ -275,6 +299,7 @@ def get_public_availability():
         booking_type=booking_type,
         duration_units=duration_units,
         guest_count=guest_count,
+        is_ac=is_ac_filter,
     )
 
     return (

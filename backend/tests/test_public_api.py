@@ -316,12 +316,31 @@ class TestPublicCatalogAndAvailabilityAPI(unittest.TestCase):
         for r in rooms:
             self.assertEqual(
                 set(r.keys()),
-                {"id", "branch_id", "category_id", "room_number", "floor", "category", "branch"},
+                {
+                    "id",
+                    "branch_id",
+                    "category_id",
+                    "room_number",
+                    "floor",
+                    "is_ac",
+                    "amenities",
+                    "effective_hourly_rate",
+                    "effective_full_day_rate",
+                    "effective_min_booking_hours",
+                    "effective_max_occupancy",
+                    "category",
+                    "branch",
+                },
             )
             self.assertNotIn("notes", r)
             self.assertNotIn("status", r)
             self.assertNotIn("is_active", r)
             self.assertNotIn("created_at", r)
+            self.assertNotIn("updated_at", r)
+            self.assertNotIn("hourly_rate", r)
+            self.assertNotIn("full_day_rate", r)
+            self.assertNotIn("min_booking_hours", r)
+            self.assertNotIn("max_occupancy", r)
             self.assertEqual(
                 set(r["category"].keys()),
                 {
@@ -602,6 +621,67 @@ class TestPublicCatalogAndAvailabilityAPI(unittest.TestCase):
                 ).status_code,
                 403,
             )
+
+    def test_public_catalog_and_availability_reflect_ac_amenities_and_room_overrides(self):
+        # Configure room_hyd_101 as Non-AC with amenities and custom rate/occupancy/min_hours overrides
+        self.room_hyd_101.is_ac = False
+        self.room_hyd_101.amenities = ["Wi-Fi", "Work Desk"]
+        self.room_hyd_101.hourly_rate = Decimal("600.00")
+        self.room_hyd_101.full_day_rate = Decimal("3600.00")
+        self.room_hyd_101.min_booking_hours = 3
+        self.room_hyd_101.max_occupancy = 5
+        self.room_hyd_102.is_ac = True
+        self.room_hyd_102.amenities = ["Wi-Fi", "TV"]
+        db.session.commit()
+
+        # Public room detail exposes effective values, is_ac, and amenities without staff notes
+        detail_101 = self.client.get(f"/api/public/rooms/{self.room_hyd_101.id}").get_json()["room"]
+        self.assertFalse(detail_101["is_ac"])
+        self.assertEqual(detail_101["amenities"], ["Wi-Fi", "Work Desk"])
+        self.assertEqual(detail_101["effective_hourly_rate"], 600.0)
+        self.assertEqual(detail_101["effective_full_day_rate"], 3600.0)
+        self.assertEqual(detail_101["effective_min_booking_hours"], 3)
+        self.assertEqual(detail_101["effective_max_occupancy"], 5)
+
+        # Public room list supports is_ac filtering and rejects invalid is_ac values
+        non_ac_list = self.client.get("/api/public/rooms?is_ac=false").get_json()["rooms"]
+        self.assertEqual([r["id"] for r in non_ac_list], [self.room_hyd_101.id])
+        ac_list = self.client.get(
+            f"/api/public/rooms?branch_id={self.branch_hyd.id}&is_ac=true"
+        ).get_json()["rooms"]
+        self.assertEqual({r["id"] for r in ac_list}, {self.room_hyd_102.id, self.room_hyd_maint.id})
+        self.assertEqual(self.client.get("/api/public/rooms?is_ac=bad").status_code, 400)
+
+        t_in = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
+        # 2-hour window excludes room_hyd_101 due to room override min_booking_hours=3
+        short_avail = self.client.get(
+            self._pub_avail_url(
+                branch_id=self.branch_hyd.id,
+                booking_type="hourly",
+                check_in_at=t_in.isoformat(),
+                check_out_at=(t_in + timedelta(hours=2)).isoformat(),
+            )
+        ).get_json()
+        self.assertEqual([r["id"] for r in short_avail["available_rooms"]], [self.room_hyd_102.id])
+
+        # 3-hour window with guest_count=5 includes room_hyd_101 using effective hourly_rate (600 * 3 = 1800)
+        long_avail = self.client.get(
+            self._pub_avail_url(
+                branch_id=self.branch_hyd.id,
+                booking_type="hourly",
+                guest_count=5,
+                is_ac="false",
+                check_in_at=t_in.isoformat(),
+                check_out_at=(t_in + timedelta(hours=3)).isoformat(),
+            )
+        ).get_json()
+        self.assertEqual(len(long_avail["available_rooms"]), 1)
+        r_avail = long_avail["available_rooms"][0]
+        self.assertEqual(r_avail["id"], self.room_hyd_101.id)
+        self.assertEqual(r_avail["unit_rate"], 600.0)
+        self.assertEqual(r_avail["estimated_total"], 1800.0)
+        self.assertFalse(r_avail["is_ac"])
+        self.assertEqual(r_avail["amenities"], ["Wi-Fi", "Work Desk"])
 
 
 if __name__ == "__main__":

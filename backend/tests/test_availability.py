@@ -928,6 +928,103 @@ class TestAvailabilityAndDoubleBookingPrevention(unittest.TestCase):
                 ],
             )
 
+    def test_availability_respects_ac_filter_and_room_overrides_over_category_defaults(self):
+        # room_hyd_101 (Deluxe: base 750/4500, max_occ=3, min_hours=2) overridden to Non-AC, 950/5500, min=3, occ=5
+        self.room_hyd_101.is_ac = False
+        self.room_hyd_101.amenities = ["Wi-Fi", "Balcony"]
+        self.room_hyd_101.hourly_rate = Decimal("950.00")
+        self.room_hyd_101.full_day_rate = Decimal("5500.00")
+        self.room_hyd_101.min_booking_hours = 3
+        self.room_hyd_101.max_occupancy = 5
+        # room_hyd_102 (Standard: base 500/3000, max_occ=2, min_hours=1) stays AC and inherits category
+        db.session.commit()
+
+        t_in = datetime(2026, 12, 29, 9, 0, tzinfo=timezone.utc)
+
+        # is_ac filter separates Non-AC room_hyd_101 and AC room_hyd_102
+        ac_resp = self.client.get(
+            self._avail_url(
+                branch_id=self.branch_hyd.id,
+                is_ac="true",
+                check_in_at=t_in.isoformat(),
+                check_out_at=(t_in + timedelta(hours=3)).isoformat(),
+            ),
+            headers=self._auth(self.cust1_tok),
+        )
+        self.assertEqual(ac_resp.status_code, 200)
+        self.assertEqual([r["id"] for r in ac_resp.get_json()["available_rooms"]], [self.room_hyd_102.id])
+
+        # 2h hourly search excludes room_hyd_101 (min_booking_hours override = 3)
+        two_hr = self.client.get(
+            self._avail_url(
+                branch_id=self.branch_hyd.id,
+                booking_type="hourly",
+                check_in_at=t_in.isoformat(),
+                check_out_at=(t_in + timedelta(hours=2)).isoformat(),
+            ),
+            headers=self._auth(self.cust1_tok),
+        )
+        self.assertEqual([r["id"] for r in two_hr.get_json()["available_rooms"]], [self.room_hyd_102.id])
+
+        # 3h hourly search with guest_count=4 finds room_hyd_101 (max_occupancy override = 5) with 950/hr rate
+        three_hr = self.client.get(
+            self._avail_url(
+                branch_id=self.branch_hyd.id,
+                booking_type="hourly",
+                guest_count=4,
+                check_in_at=t_in.isoformat(),
+                check_out_at=(t_in + timedelta(hours=3)).isoformat(),
+            ),
+            headers=self._auth(self.cust1_tok),
+        )
+        rooms = three_hr.get_json()["available_rooms"]
+        self.assertEqual(len(rooms), 1)
+        self.assertEqual(rooms[0]["id"], self.room_hyd_101.id)
+        self.assertEqual(rooms[0]["unit_rate"], 950.0)
+        self.assertEqual(rooms[0]["estimated_total"], 2850.0)
+
+        # Full-day override rate (5500/day)
+        full_day = self.client.get(
+            self._avail_url(
+                room_id=self.room_hyd_101.id,
+                booking_type="full_day",
+                check_in_at=t_in.isoformat(),
+                check_out_at=(t_in + timedelta(days=2)).isoformat(),
+            ),
+            headers=self._auth(self.cust1_tok),
+        ).get_json()["available_rooms"]
+        self.assertEqual(full_day[0]["unit_rate"], 5500.0)
+        self.assertEqual(full_day[0]["estimated_total"], 11000.0)
+
+        # Operational status 'available' still blocked by overlapping confirmed booking
+        confirmed = Booking(
+            booking_reference="HGR-OVL-OVERRIDE-1",
+            branch_id=self.branch_hyd.id,
+            room_id=self.room_hyd_101.id,
+            user_id=self.cust_1.id,
+            booking_type="hourly",
+            status="confirmed",
+            check_in_at=t_in,
+            check_out_at=t_in + timedelta(hours=3),
+            guest_count=2,
+            duration_units=3,
+            unit_rate=Decimal("950.00"),
+            total_amount=Decimal("2850.00"),
+        )
+        db.session.add(confirmed)
+        db.session.commit()
+
+        blocked = self.client.get(
+            self._avail_url(
+                room_id=self.room_hyd_101.id,
+                booking_type="hourly",
+                check_in_at=t_in.isoformat(),
+                check_out_at=(t_in + timedelta(hours=3)).isoformat(),
+            ),
+            headers=self._auth(self.cust1_tok),
+        ).get_json()
+        self.assertEqual(blocked["available_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

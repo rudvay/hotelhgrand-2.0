@@ -972,6 +972,72 @@ class TestBookingsAPI(unittest.TestCase):
         db.session.expire_all()
         self.assertEqual(db.session.get(Room, self.room_hyd_1.id).status, "occupied")
 
+    def test_booking_enforces_room_overrides_and_preserves_snapshot(self):
+        # room_hyd_1 (cat_hyd: 750/4500, max_occ=3, min_hours=2) overridden to 900/5400, min_hours=3, max_occ=4
+        self.room_hyd_1.hourly_rate = Decimal("900.00")
+        self.room_hyd_1.full_day_rate = Decimal("5400.00")
+        self.room_hyd_1.min_booking_hours = 3
+        self.room_hyd_1.max_occupancy = 4
+        db.session.commit()
+
+        ci, _ = self._future_slot(80, 2)
+        co_2h = (datetime.fromisoformat(ci) + timedelta(hours=2)).isoformat()
+        co_3h = (datetime.fromisoformat(ci) + timedelta(hours=3)).isoformat()
+
+        # 2 hours rejected because room override min_booking_hours=3
+        too_short = self.client.post(
+            "/api/bookings",
+            headers=self._auth(self.cust1_tok),
+            json={
+                "room_id": self.room_hyd_1.id,
+                "booking_type": "hourly",
+                "check_in_at": ci,
+                "check_out_at": co_2h,
+                "guest_count": 4,
+            },
+        )
+        self.assertEqual(too_short.status_code, 400)
+
+        # guest_count=5 rejected (> override 4), guest_count=4 accepted (> category 3)
+        too_many = self.client.post(
+            "/api/bookings",
+            headers=self._auth(self.cust1_tok),
+            json={
+                "room_id": self.room_hyd_1.id,
+                "booking_type": "hourly",
+                "check_in_at": ci,
+                "check_out_at": co_3h,
+                "guest_count": 5,
+            },
+        )
+        self.assertEqual(too_many.status_code, 400)
+
+        created = self.client.post(
+            "/api/bookings",
+            headers=self._auth(self.cust1_tok),
+            json={
+                "room_id": self.room_hyd_1.id,
+                "booking_type": "hourly",
+                "check_in_at": ci,
+                "check_out_at": co_3h,
+                "guest_count": 4,
+            },
+        )
+        self.assertEqual(created.status_code, 201)
+        booking = created.get_json()["booking"]
+        self.assertEqual(booking["unit_rate"], 900.0)
+        self.assertEqual(booking["total_amount"], 2700.0)
+
+        # Changing room override later does not mutate existing booking snapshot
+        self.room_hyd_1.hourly_rate = Decimal("1100.00")
+        db.session.commit()
+        fetched = self.client.get(
+            f"/api/bookings/{booking['id']}",
+            headers=self._auth(self.cust1_tok),
+        ).get_json()["booking"]
+        self.assertEqual(fetched["unit_rate"], 900.0)
+        self.assertEqual(fetched["total_amount"], 2700.0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

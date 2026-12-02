@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
+from sqlalchemy import func
 from sqlalchemy.orm import selectinload
 
 from app.auth.decorators import _error_response as json_error
@@ -68,7 +69,7 @@ def compute_duration_and_pricing(
         )
 
     delta = check_out_at - check_in_at
-    category = room.category
+    min_hours = room.effective_min_booking_hours or 1
 
     if booking_type == "hourly":
         if delta % timedelta(hours=1) != timedelta(0):
@@ -83,18 +84,18 @@ def compute_duration_and_pricing(
                 ),
             )
         duration_units = delta // timedelta(hours=1)
-        if duration_units < 1 or duration_units < category.min_booking_hours:
+        if duration_units < 1 or duration_units < min_hours:
             return (
                 None,
                 None,
                 None,
                 json_error(
                     "validation_error",
-                    f"Hourly booking duration must be at least {category.min_booking_hours} hour(s).",
+                    f"Hourly booking duration must be at least {min_hours} hour(s).",
                     400,
                 ),
             )
-        unit_rate = Decimal(str(category.base_hourly_rate)).quantize(Decimal("0.01"))
+        unit_rate = room.effective_hourly_rate
     else:
         if delta % timedelta(days=1) != timedelta(0):
             return (
@@ -119,7 +120,7 @@ def compute_duration_and_pricing(
                     400,
                 ),
             )
-        unit_rate = Decimal(str(category.base_full_day_rate)).quantize(Decimal("0.01"))
+        unit_rate = room.effective_full_day_rate
 
     total_amount = (unit_rate * Decimal(duration_units)).quantize(Decimal("0.01"))
     if total_amount > MAX_CURRENCY_AMOUNT:
@@ -326,6 +327,7 @@ def find_available_rooms(
     booking_type: str | None = None,
     duration_units: int | None = None,
     guest_count: int | None = None,
+    is_ac: bool | None = None,
 ) -> list[Room]:
     """Query all bookable rooms without overlapping blocking bookings in [check_in_at, check_out_at)."""
     overlapping_subq = (
@@ -361,9 +363,13 @@ def find_available_rooms(
         stmt = stmt.where(Room.category_id == category_id)
     if room_id is not None:
         stmt = stmt.where(Room.id == room_id)
+    if is_ac is not None:
+        stmt = stmt.where(Room.is_ac == is_ac)
     if booking_type == "hourly" and duration_units is not None:
-        stmt = stmt.where(RoomCategory.min_booking_hours <= duration_units)
+        effective_min_hours = func.coalesce(Room.min_booking_hours, RoomCategory.min_booking_hours)
+        stmt = stmt.where(effective_min_hours <= duration_units)
     if guest_count is not None:
-        stmt = stmt.where(RoomCategory.max_occupancy >= guest_count)
+        effective_max_occ = func.coalesce(Room.max_occupancy, RoomCategory.max_occupancy)
+        stmt = stmt.where(effective_max_occ >= guest_count)
 
     return db.session.execute(stmt).scalars().all()

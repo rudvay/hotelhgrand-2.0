@@ -592,6 +592,165 @@ class TestRoomsAPI(unittest.TestCase):
             403,
         )
 
+    def test_ac_amenities_overrides_inheritance_and_validation(self):
+        # 1. Room created without overrides inherits category defaults & defaults to AC / [] amenities
+        base_resp = self.client.post(
+            "/api/rooms",
+            headers=self._auth(self.hyd_token),
+            json={
+                "category_id": self.cat_hyd.id,
+                "room_number": "501",
+                "floor": 5,
+            },
+        )
+        self.assertEqual(base_resp.status_code, 201)
+        base_room = base_resp.get_json()["room"]
+        self.assertTrue(base_room["is_ac"])
+        self.assertEqual(base_room["amenities"], [])
+        self.assertIsNone(base_room["hourly_rate"])
+        self.assertIsNone(base_room["full_day_rate"])
+        self.assertIsNone(base_room["min_booking_hours"])
+        self.assertIsNone(base_room["max_occupancy"])
+        self.assertEqual(base_room["effective_hourly_rate"], 700.0)
+        self.assertEqual(base_room["effective_full_day_rate"], 4200.0)
+        self.assertEqual(base_room["effective_min_booking_hours"], 1)
+        self.assertEqual(base_room["effective_max_occupancy"], 2)
+        self.assertEqual(base_room["branch"]["code"], "HGR-HYD-01")
+
+        # 2. Non-AC room with amenities (trimmed + case-insensitive dedup) and explicit overrides
+        custom_resp = self.client.post(
+            "/api/rooms",
+            headers=self._auth(self.owner_token),
+            json={
+                "branch_id": self.branch_hyd.id,
+                "category_id": self.cat_hyd.id,
+                "room_number": "502",
+                "floor": 5,
+                "is_ac": False,
+                "amenities": ["  Wi-Fi ", "TV", "wi-fi", "Work Desk  "],
+                "hourly_rate": "550.50",
+                "full_day_rate": "3300.00",
+                "min_booking_hours": 3,
+                "max_occupancy": 4,
+            },
+        )
+        self.assertEqual(custom_resp.status_code, 201)
+        custom_room = custom_resp.get_json()["room"]
+        self.assertFalse(custom_room["is_ac"])
+        self.assertEqual(custom_room["amenities"], ["Wi-Fi", "TV", "Work Desk"])
+        self.assertEqual(custom_room["hourly_rate"], 550.5)
+        self.assertEqual(custom_room["full_day_rate"], 3300.0)
+        self.assertEqual(custom_room["min_booking_hours"], 3)
+        self.assertEqual(custom_room["max_occupancy"], 4)
+        self.assertEqual(custom_room["effective_hourly_rate"], 550.5)
+        self.assertEqual(custom_room["effective_full_day_rate"], 3300.0)
+        self.assertEqual(custom_room["effective_min_booking_hours"], 3)
+        self.assertEqual(custom_room["effective_max_occupancy"], 4)
+
+        # 3. Updating category defaults propagates to inheriting room (501), not overridden room (502)
+        cat_upd = self.client.put(
+            f"/api/room-categories/{self.cat_hyd.id}",
+            headers=self._auth(self.hyd_token),
+            json={
+                "base_hourly_rate": 800,
+                "base_full_day_rate": 4800,
+                "min_booking_hours": 2,
+                "max_occupancy": 3,
+            },
+        )
+        self.assertEqual(cat_upd.status_code, 200)
+
+        r501 = self.client.get(
+            f"/api/rooms/{base_room['id']}",
+            headers=self._auth(self.hyd_token),
+        ).get_json()["room"]
+        self.assertEqual(r501["effective_hourly_rate"], 800.0)
+        self.assertEqual(r501["effective_full_day_rate"], 4800.0)
+        self.assertEqual(r501["effective_min_booking_hours"], 2)
+        self.assertEqual(r501["effective_max_occupancy"], 3)
+
+        r502 = self.client.get(
+            f"/api/rooms/{custom_room['id']}",
+            headers=self._auth(self.hyd_token),
+        ).get_json()["room"]
+        self.assertEqual(r502["effective_hourly_rate"], 550.5)
+        self.assertEqual(r502["effective_full_day_rate"], 3300.0)
+        self.assertEqual(r502["effective_min_booking_hours"], 3)
+        self.assertEqual(r502["effective_max_occupancy"], 4)
+
+        # 4. Clearing overrides on 502 via null restores category inheritance; partial updates work
+        clear_resp = self.client.put(
+            f"/api/rooms/{custom_room['id']}",
+            headers=self._auth(self.hyd_token),
+            json={
+                "is_ac": True,
+                "amenities": ["Wi-Fi", "Balcony"],
+                "hourly_rate": None,
+                "full_day_rate": None,
+                "min_booking_hours": None,
+                "max_occupancy": None,
+            },
+        )
+        self.assertEqual(clear_resp.status_code, 200)
+        cleared = clear_resp.get_json()["room"]
+        self.assertTrue(cleared["is_ac"])
+        self.assertEqual(cleared["amenities"], ["Wi-Fi", "Balcony"])
+        self.assertIsNone(cleared["hourly_rate"])
+        self.assertEqual(cleared["effective_hourly_rate"], 800.0)
+        self.assertEqual(cleared["effective_full_day_rate"], 4800.0)
+        self.assertEqual(cleared["effective_min_booking_hours"], 2)
+        self.assertEqual(cleared["effective_max_occupancy"], 3)
+
+        # 5. is_ac filtering on GET /api/rooms
+        self.client.put(
+            f"/api/rooms/{custom_room['id']}",
+            headers=self._auth(self.hyd_token),
+            json={"is_ac": False},
+        )
+        ac_only = self.client.get("/api/rooms?is_ac=true", headers=self._auth(self.hyd_token))
+        non_ac_only = self.client.get("/api/rooms?is_ac=false", headers=self._auth(self.hyd_token))
+        self.assertEqual([r["room_number"] for r in ac_only.get_json()["rooms"]], ["501"])
+        self.assertEqual([r["room_number"] for r in non_ac_only.get_json()["rooms"]], ["502"])
+        self.assertEqual(
+            self.client.get("/api/rooms?is_ac=invalid", headers=self._auth(self.hyd_token)).status_code,
+            400,
+        )
+
+        # 6. Branch manager cannot mutate another branch's room inventory fields
+        self.assertEqual(
+            self.client.put(
+                f"/api/rooms/{custom_room['id']}",
+                headers=self._auth(self.blr_token),
+                json={"is_ac": True, "hourly_rate": 100},
+            ).status_code,
+            403,
+        )
+
+        # 7. Invalid amenities, rates, occupancy, min_booking_hours, and is_ac=null rejected (400)
+        invalid_payloads = [
+            {"is_ac": None},
+            {"amenities": [""]},
+            {"amenities": ["Wi-Fi", "   "]},
+            {"amenities": "Wi-Fi"},
+            {"amenities": ["X" * 51]},
+            {"hourly_rate": -10},
+            {"hourly_rate": "100.123"},
+            {"full_day_rate": -1},
+            {"min_booking_hours": 0},
+            {"max_occupancy": 0},
+            {"max_occupancy": 2147483648},
+        ]
+        for bad_payload in invalid_payloads:
+            self.assertEqual(
+                self.client.put(
+                    f"/api/rooms/{custom_room['id']}",
+                    headers=self._auth(self.hyd_token),
+                    json=bad_payload,
+                ).status_code,
+                400,
+                f"Expected 400 for {bad_payload}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

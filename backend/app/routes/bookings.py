@@ -89,6 +89,7 @@ def serialize_booking(booking: Booking) -> dict:
             "room_number": booking.room.room_number,
             "floor": booking.room.floor,
             "status": booking.room.status,
+            "is_ac": bool(booking.room.is_ac),
             "category_id": booking.room.category_id,
             "category_name": booking.room.category.name if booking.room.category else None,
         }
@@ -273,11 +274,12 @@ def create_booking():
             db.session.rollback()
             return pricing_err
 
-        if guest_count > room.category.max_occupancy:
+        effective_max_occ = room.effective_max_occupancy
+        if effective_max_occ is not None and guest_count > effective_max_occ:
             db.session.rollback()
             return json_error(
                 "validation_error",
-                f"guest_count cannot exceed room category max_occupancy ({room.category.max_occupancy}).",
+                f"guest_count cannot exceed room max_occupancy ({effective_max_occ}).",
                 400,
             )
 
@@ -603,11 +605,12 @@ def update_booking(booking_id: int):
             if gc_err is not None:
                 db.session.rollback()
                 return gc_err
-            if guest_count > room.category.max_occupancy:
+            effective_max_occ = room.effective_max_occupancy
+            if effective_max_occ is not None and guest_count > effective_max_occ:
                 db.session.rollback()
                 return json_error(
                     "validation_error",
-                    f"guest_count cannot exceed room category max_occupancy ({room.category.max_occupancy}).",
+                    f"guest_count cannot exceed room max_occupancy ({effective_max_occ}).",
                     400,
                 )
             booking.guest_count = guest_count

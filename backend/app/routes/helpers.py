@@ -134,6 +134,22 @@ def parse_positive_decimal(value, field_name: str) -> tuple[Decimal | None, tupl
     return dec, None
 
 
+def parse_optional_non_negative_decimal(
+    value, field_name: str
+) -> tuple[Decimal | None, tuple | None]:
+    """Parse a nullable Numeric(10, 2) currency value, returning None when unset."""
+    if value is None or value == "":
+        return None, None
+    return parse_non_negative_decimal(value, field_name)
+
+
+def parse_optional_bool_query(raw_value, field_name: str) -> tuple[bool | None, tuple | None]:
+    """Parse an optional boolean query parameter, returning None when omitted or empty."""
+    if raw_value is None or raw_value == "":
+        return None, None
+    return parse_bool(raw_value, field_name, allow_null=False)
+
+
 def parse_bool(
     value,
     field_name: str,
