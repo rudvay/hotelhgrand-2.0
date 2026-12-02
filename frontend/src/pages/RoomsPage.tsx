@@ -6,6 +6,8 @@ import { RoomCard } from "../components/common/RoomCard";
 import { EmptyState, ErrorState, LoadingState } from "../components/common/StateFeedback";
 import { useAsyncData } from "../hooks/useAsyncData";
 import { fetchPublicBranches, fetchPublicRooms } from "../services/publicApi";
+import type { AcFilterValue } from "../types/api";
+import { acFilterToQueryParam } from "../utils/roomForm";
 
 function parsePositiveId(raw: string | null): number | null {
   if (!raw) {
@@ -15,34 +17,50 @@ function parsePositiveId(raw: string | null): number | null {
   return Number.isInteger(num) && num >= 1 ? num : null;
 }
 
+function parseAcFilter(raw: string | null): AcFilterValue {
+  if (raw === "true") {
+    return "ac";
+  }
+  if (raw === "false") {
+    return "non_ac";
+  }
+  return "all";
+}
+
 export function RoomsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const branchId = parsePositiveId(searchParams.get("branch_id"));
   const categoryId = parsePositiveId(searchParams.get("category_id"));
+  const acFilter = parseAcFilter(searchParams.get("is_ac"));
+  const isAcParam = acFilterToQueryParam(acFilter);
 
   const branchesState = useAsyncData((signal) => fetchPublicBranches(signal), []);
 
-  // Unfiltered branch-scoped rooms provide stable category options even when a category filter is active.
+  // Unfiltered branch-scoped rooms provide stable category options even when category/AC filters are active.
   const branchRoomsState = useAsyncData(
     (signal) => fetchPublicRooms({ branch_id: branchId }, signal),
     [branchId]
   );
 
-  // Filtered query runs only when a category filter is selected; otherwise branchRoomsState serves both.
+  // Filtered query runs whenever a category or AC filter is active.
+  const hasSecondaryFilter = categoryId !== null || isAcParam !== null;
   const filteredRoomsState = useAsyncData(
     (signal) =>
-      categoryId !== null
-        ? fetchPublicRooms({ branch_id: branchId, category_id: categoryId }, signal)
+      hasSecondaryFilter
+        ? fetchPublicRooms(
+            { branch_id: branchId, category_id: categoryId, is_ac: isAcParam },
+            signal
+          )
         : Promise.resolve(null),
-    [branchId, categoryId]
+    [branchId, categoryId, isAcParam]
   );
 
-  const activeRooms = categoryId !== null ? filteredRoomsState.data : branchRoomsState.data;
-  const roomsLoading = categoryId !== null ? filteredRoomsState.loading : branchRoomsState.loading;
-  const roomsError = categoryId !== null ? filteredRoomsState.error : branchRoomsState.error;
+  const activeRooms = hasSecondaryFilter ? filteredRoomsState.data : branchRoomsState.data;
+  const roomsLoading = hasSecondaryFilter ? filteredRoomsState.loading : branchRoomsState.loading;
+  const roomsError = hasSecondaryFilter ? filteredRoomsState.error : branchRoomsState.error;
   const reloadRooms = () => {
     branchRoomsState.reload();
-    if (categoryId !== null) {
+    if (hasSecondaryFilter) {
       filteredRoomsState.reload();
     }
   };
@@ -72,7 +90,7 @@ export function RoomsPage() {
     [branchesState.data, branchId]
   );
 
-  const updateFilter = (key: "branch_id" | "category_id", value: string) => {
+  const updateFilter = (key: "branch_id" | "category_id" | "is_ac", value: string) => {
     const next = new URLSearchParams(searchParams);
     if (value) {
       next.set(key, value);
@@ -96,12 +114,13 @@ export function RoomsPage() {
           <span className="eyebrow">Room Catalog</span>
           <h1>Explore Rooms &amp; Categories</h1>
           <p style={{ maxWidth: "68ch" }}>
-            Browse active rooms and transparent hourly or full-day category rates. Select any room
-            to verify availability for your specific check-in and check-out times.
+            Browse active rooms, AC/Non-AC options, amenities, and transparent hourly or full-day
+            rates. Select any room to verify availability for your specific check-in and check-out
+            times.
           </p>
         </div>
 
-        <div className="filter-bar" role="region" aria-label="Room filters">
+        <div className="filter-bar filter-bar-catalog" role="region" aria-label="Room filters">
           <div className="field-group">
             <label htmlFor="branch-filter" className="field-label">
               Branch
@@ -145,6 +164,22 @@ export function RoomsPage() {
           </div>
 
           <div className="field-group">
+            <label htmlFor="ac-filter" className="field-label">
+              Climate Control
+            </label>
+            <select
+              id="ac-filter"
+              className="select"
+              value={isAcParam === null ? "" : String(isAcParam)}
+              onChange={(e) => updateFilter("is_ac", e.target.value)}
+            >
+              <option value="">All rooms (AC &amp; Non-AC)</option>
+              <option value="true">AC rooms</option>
+              <option value="false">Non-AC rooms</option>
+            </select>
+          </div>
+
+          <div className="field-group">
             <span className="field-label">Showing</span>
             <div className="catalog-showing-value" aria-live="polite">
               {roomsLoading ? "Checking..." : `${activeRooms?.length ?? 0} room(s)`}
@@ -154,7 +189,7 @@ export function RoomsPage() {
           <Button
             variant="ghost"
             onClick={resetFilters}
-            disabled={!branchId && !categoryId}
+            disabled={!branchId && !categoryId && acFilter === "all"}
             aria-label="Clear room filters"
           >
             <RotateCcw size={16} aria-hidden="true" />
@@ -214,7 +249,7 @@ export function RoomsPage() {
             title="No rooms match your selection"
             message="No active rooms were returned for the selected filters. Try clearing filters or checking another branch."
             action={
-              branchId || categoryId ? (
+              branchId || categoryId || acFilter !== "all" ? (
                 <Button variant="secondary" onClick={resetFilters}>
                   Clear filters
                 </Button>

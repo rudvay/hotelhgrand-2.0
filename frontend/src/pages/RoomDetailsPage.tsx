@@ -1,11 +1,14 @@
 import {
   ArrowLeft,
   CalendarClock,
+  Check,
   CheckCircle2,
   Clock,
   Layers,
   MapPin,
+  Snowflake,
   Users,
+  Wind,
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
@@ -82,13 +85,16 @@ export function RoomDetailsPage() {
     }
 
     const category = room.category;
+    const effectiveMinHours = room.effective_min_booking_hours ?? category?.min_booking_hours ?? 1;
+    const effectiveMaxOccupancy = room.effective_max_occupancy ?? category?.max_occupancy;
+
     const validation = validateAvailabilityInput({
       bookingType,
       checkInLocal,
       checkOutLocal,
       guestCountInput: guestCount,
-      minBookingHours: category?.min_booking_hours ?? 1,
-      maxOccupancy: category?.max_occupancy,
+      minBookingHours: effectiveMinHours,
+      maxOccupancy: effectiveMaxOccupancy,
     });
 
     if (!validation.ok) {
@@ -172,7 +178,19 @@ export function RoomDetailsPage() {
   const category = room.category;
   const branch = room.branch;
   const matchedAvailableRoom = availResult?.available_rooms.find((r) => r.id === room.id);
-  const minHours = category?.min_booking_hours ?? 1;
+  const minHours = room.effective_min_booking_hours ?? category?.min_booking_hours ?? 1;
+  const maxOccupancy = room.effective_max_occupancy ?? category?.max_occupancy ?? null;
+  const hourlyRate = room.effective_hourly_rate ?? category?.base_hourly_rate ?? null;
+  const fullDayRate = room.effective_full_day_rate ?? category?.base_full_day_rate ?? null;
+  const isCustomHourly =
+    hourlyRate !== null && category !== undefined && hourlyRate !== category.base_hourly_rate;
+  const isCustomFullDay =
+    fullDayRate !== null && category !== undefined && fullDayRate !== category.base_full_day_rate;
+  const isCustomMinHours =
+    category !== undefined && minHours !== category.min_booking_hours;
+  const isCustomMaxOcc =
+    maxOccupancy !== null && category !== undefined && maxOccupancy !== category.max_occupancy;
+  const amenities = room.amenities ?? [];
 
   return (
     <section className="section">
@@ -200,6 +218,19 @@ export function RoomDetailsPage() {
               <CardBody className="detail-card-body">
                 <div className="detail-badges-row">
                   {category ? <span className="badge badge-gold">{category.name}</span> : null}
+                  <span className={`badge ${room.is_ac ? "badge-ac" : "badge-non-ac"}`}>
+                    {room.is_ac ? (
+                      <>
+                        <Snowflake size={12} aria-hidden="true" />
+                        Air Conditioned (AC)
+                      </>
+                    ) : (
+                      <>
+                        <Wind size={12} aria-hidden="true" />
+                        Non-AC
+                      </>
+                    )}
+                  </span>
                   {room.floor !== null ? (
                     <span className="badge badge-navy">
                       <Layers size={12} aria-hidden="true" />
@@ -233,32 +264,84 @@ export function RoomDetailsPage() {
 
                 {category?.description ? <p>{category.description}</p> : null}
 
+                <div className="detail-amenities-section">
+                  <div className="field-label">Room Facilities &amp; Amenities</div>
+                  {amenities.length > 0 ? (
+                    <div className="amenities-list">
+                      {amenities.map((item) => (
+                        <span key={item} className="amenity-chip">
+                          <Check size={13} aria-hidden="true" />
+                          {item}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="rate-subtext">Standard branch furnishings provided.</p>
+                  )}
+                </div>
+
                 {category ? (
                   <>
                     <div className="detail-specs-row">
-                      <span className="meta-item">
-                        <Users size={16} aria-hidden="true" />
-                        Maximum occupancy: {category.max_occupancy} guest
-                        {category.max_occupancy === 1 ? "" : "s"}
-                      </span>
+                      {maxOccupancy !== null ? (
+                        <span className="meta-item">
+                          <Users size={16} aria-hidden="true" />
+                          <span>
+                            Maximum occupancy: <strong>{maxOccupancy}</strong> guest
+                            {maxOccupancy === 1 ? "" : "s"}{" "}
+                            <span className="rate-subtext">
+                              ({isCustomMaxOcc
+                                ? "Custom room rule"
+                                : `Inherited from ${category.name} Category`}
+                              )
+                            </span>
+                          </span>
+                        </span>
+                      ) : null}
                       <span className="meta-item">
                         <Clock size={16} aria-hidden="true" />
-                        Minimum hourly stay: {category.min_booking_hours} hour
-                        {category.min_booking_hours === 1 ? "" : "s"}
+                        <span>
+                          Minimum hourly stay: <strong>{minHours}</strong> hour
+                          {minHours === 1 ? "" : "s"}{" "}
+                          <span className="rate-subtext">
+                            ({isCustomMinHours
+                              ? "Custom room rule"
+                              : `Inherited from ${category.name} Category`}
+                            )
+                          </span>
+                        </span>
                       </span>
                     </div>
 
                     <div className="pricing-grid">
-                      <div className="pricing-tile">
-                        <div className="field-label">Base Hourly Rate</div>
-                        <div className="price-figure">{formatInr(category.base_hourly_rate)}</div>
-                        <div className="rate-subtext">per whole hour</div>
-                      </div>
-                      <div className="pricing-tile">
-                        <div className="field-label">Base Full-Day Rate</div>
-                        <div className="price-figure">{formatInr(category.base_full_day_rate)}</div>
-                        <div className="rate-subtext">per 24-hour day</div>
-                      </div>
+                      {hourlyRate !== null ? (
+                        <div className="pricing-tile">
+                          <div className="field-label">Hourly Rate</div>
+                          <div className="price-figure">{formatInr(hourlyRate)}</div>
+                          <div className="rate-subtext">
+                            per whole hour &middot;{" "}
+                            <span className={isCustomHourly ? "rule-custom-tag" : "rule-inherited-tag"}>
+                              {isCustomHourly
+                                ? "Custom room rate"
+                                : `Inherited from ${category.name} Category`}
+                            </span>
+                          </div>
+                        </div>
+                      ) : null}
+                      {fullDayRate !== null ? (
+                        <div className="pricing-tile">
+                          <div className="field-label">Full-Day Rate</div>
+                          <div className="price-figure">{formatInr(fullDayRate)}</div>
+                          <div className="rate-subtext">
+                            per 24-hour day &middot;{" "}
+                            <span className={isCustomFullDay ? "rule-custom-tag" : "rule-inherited-tag"}>
+                              {isCustomFullDay
+                                ? "Custom room rate"
+                                : `Inherited from ${category.name} Category`}
+                            </span>
+                          </div>
+                        </div>
+                      ) : null}
                     </div>
                   </>
                 ) : null}
@@ -344,7 +427,7 @@ export function RoomDetailsPage() {
                     id="guest-count"
                     type="number"
                     min={1}
-                    max={category?.max_occupancy ?? 10}
+                    max={maxOccupancy ?? 10}
                     step={1}
                     className="input"
                     value={guestCount}
@@ -355,10 +438,10 @@ export function RoomDetailsPage() {
                     aria-describedby="guest-count-hint"
                     required
                   />
-                  {category ? (
+                  {maxOccupancy !== null ? (
                     <p id="guest-count-hint" className="field-hint">
-                      Maximum occupancy: {category.max_occupancy} guest
-                      {category.max_occupancy === 1 ? "" : "s"}.
+                      Maximum occupancy: {maxOccupancy} guest
+                      {maxOccupancy === 1 ? "" : "s"}.
                     </p>
                   ) : null}
                 </div>

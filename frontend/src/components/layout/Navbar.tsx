@@ -1,9 +1,11 @@
-import { Menu, Moon, Sun, X } from "lucide-react";
+import { LogIn, LogOut, Menu, Moon, Sun, X } from "lucide-react";
 import { useState } from "react";
-import { Link, NavLink } from "react-router-dom";
+import { Link, NavLink, useNavigate } from "react-router-dom";
+import { useAuth } from "../../context/AuthContext";
 import { useTheme } from "../../context/ThemeContext";
+import { Button, ButtonLink } from "../common/Button";
 
-const NAV_ITEMS = [
+const PUBLIC_NAV_ITEMS = [
   { to: "/", label: "Home", end: true },
   { to: "/branches", label: "Branches", end: false },
   { to: "/rooms", label: "Rooms", end: false },
@@ -11,10 +13,22 @@ const NAV_ITEMS = [
 
 export function Navbar() {
   const { theme, toggleTheme } = useTheme();
+  const { user, isStaff, logout } = useAuth();
+  const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
+
+  const navItems = isStaff
+    ? [...PUBLIC_NAV_ITEMS, { to: "/manage/rooms", label: "Manage Rooms", end: false }]
+    : PUBLIC_NAV_ITEMS;
 
   const linkClass = ({ isActive }: { isActive: boolean }) =>
     isActive ? "nav-link nav-link-active" : "nav-link";
+
+  const handleLogout = async () => {
+    setMobileOpen(false);
+    await logout();
+    navigate("/", { replace: true });
+  };
 
   return (
     <header className="site-header">
@@ -29,7 +43,7 @@ export function Navbar() {
         </Link>
 
         <nav className="nav-desktop" aria-label="Primary">
-          {NAV_ITEMS.map((item) => (
+          {navItems.map((item) => (
             <NavLink key={item.to} to={item.to} end={item.end} className={linkClass}>
               {item.label}
             </NavLink>
@@ -37,6 +51,27 @@ export function Navbar() {
         </nav>
 
         <div className="header-actions">
+          {user ? (
+            <div className="header-user-controls">
+              <span className="badge badge-gold header-role-badge">
+                {user.role === "owner"
+                  ? "Owner"
+                  : user.role === "branch_manager"
+                    ? `Manager${user.branch?.code ? ` · ${user.branch.code}` : ""}`
+                    : "Customer"}
+              </span>
+              <Button variant="ghost" size="sm" onClick={handleLogout} aria-label="Sign out">
+                <LogOut size={15} aria-hidden="true" />
+                <span className="hide-sm-label">Sign out</span>
+              </Button>
+            </div>
+          ) : (
+            <ButtonLink to="/login" variant="secondary" size="sm" className="header-signin-btn">
+              <LogIn size={15} aria-hidden="true" />
+              <span>Staff Sign In</span>
+            </ButtonLink>
+          )}
+
           <button
             type="button"
             className="icon-btn"
@@ -62,7 +97,7 @@ export function Navbar() {
 
       {mobileOpen ? (
         <nav id="mobile-navigation" className="mobile-nav-panel" aria-label="Mobile">
-          {NAV_ITEMS.map((item) => (
+          {navItems.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
@@ -73,6 +108,24 @@ export function Navbar() {
               {item.label}
             </NavLink>
           ))}
+          <div className="mobile-nav-auth-row">
+            {user ? (
+              <Button variant="secondary" size="sm" onClick={handleLogout}>
+                <LogOut size={15} aria-hidden="true" />
+                Sign out ({user.full_name})
+              </Button>
+            ) : (
+              <ButtonLink
+                to="/login"
+                variant="primary"
+                size="sm"
+                onClick={() => setMobileOpen(false)}
+              >
+                <LogIn size={15} aria-hidden="true" />
+                Staff Sign In
+              </ButtonLink>
+            )}
+          </div>
         </nav>
       ) : null}
     </header>

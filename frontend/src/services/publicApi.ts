@@ -9,6 +9,7 @@ import type {
 export interface PublicRoomsFilters {
   branch_id?: number | null;
   category_id?: number | null;
+  is_ac?: boolean | null;
 }
 
 export interface PublicAvailabilityParams {
@@ -19,6 +20,7 @@ export interface PublicAvailabilityParams {
   room_id?: number | null;
   booking_type?: BookingType | null;
   guest_count?: number | null;
+  is_ac?: boolean | null;
 }
 
 export async function fetchPublicBranches(signal?: AbortSignal): Promise<PublicBranch[]> {
@@ -44,6 +46,7 @@ export async function fetchPublicRooms(
     params: {
       branch_id: filters?.branch_id,
       category_id: filters?.category_id,
+      is_ac: filters?.is_ac,
     },
     signal,
   });
@@ -71,6 +74,7 @@ export async function fetchPublicAvailability(
       room_id: params.room_id,
       booking_type: params.booking_type,
       guest_count: params.guest_count,
+      is_ac: params.is_ac,
     },
     signal,
   });

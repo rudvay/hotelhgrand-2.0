@@ -1,9 +1,10 @@
-import type { ApiErrorPayload } from "../types/api";
+import type { ApiErrorPayload, AuthTokens, LoginResponse } from "../types/api";
 
 const DEFAULT_API_BASE_URL = "http://127.0.0.1:5000/api";
+const AUTH_STORAGE_KEY = "hotelhgrand_auth_tokens";
 
 export const API_BASE_URL: string = (
-  import.meta.env.VITE_API_BASE_URL || DEFAULT_API_BASE_URL
+  import.meta.env?.VITE_API_BASE_URL || DEFAULT_API_BASE_URL
 ).replace(/\/+$/, "");
 
 export class ApiError extends Error {
@@ -19,6 +20,56 @@ export class ApiError extends Error {
 }
 
 export type QueryParams = Record<string, string | number | boolean | null | undefined>;
+
+export interface ApiRequestOptions {
+  params?: QueryParams;
+  body?: unknown;
+  signal?: AbortSignal;
+  auth?: boolean;
+  tokenOverride?: string;
+}
+
+type UnauthorizedHandler = () => void;
+let onUnauthorizedCallback: UnauthorizedHandler | null = null;
+let refreshPromise: Promise<string | null> | null = null;
+
+export function registerUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
+  onUnauthorizedCallback = handler;
+}
+
+export function getStoredTokens(): AuthTokens | null {
+  if (typeof window === "undefined" || !window.localStorage) {
+    return null;
+  }
+  const raw = window.localStorage.getItem(AUTH_STORAGE_KEY);
+  if (!raw) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<AuthTokens>;
+    if (typeof parsed.access_token === "string" && typeof parsed.refresh_token === "string") {
+      return {
+        access_token: parsed.access_token,
+        refresh_token: parsed.refresh_token,
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function setStoredTokens(tokens: AuthTokens): void {
+  if (typeof window !== "undefined" && window.localStorage) {
+    window.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(tokens));
+  }
+}
+
+export function clearStoredTokens(): void {
+  if (typeof window !== "undefined" && window.localStorage) {
+    window.localStorage.removeItem(AUTH_STORAGE_KEY);
+  }
+}
 
 export function buildApiUrl(path: string, params?: QueryParams): string {
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
@@ -39,22 +90,84 @@ export function buildApiUrl(path: string, params?: QueryParams): string {
   return queryString ? `${baseWithPath}?${queryString}` : baseWithPath;
 }
 
-export async function apiGet<T>(
-  path: string,
-  options?: {
-    params?: QueryParams;
-    signal?: AbortSignal;
+async function parseErrorOrJson(response: Response): Promise<unknown> {
+  const contentType = response.headers.get("content-type") || "";
+  if (contentType.includes("application/json")) {
+    try {
+      return await response.json();
+    } catch {
+      return null;
+    }
   }
-): Promise<T> {
-  const url = buildApiUrl(path, options?.params);
+  return null;
+}
 
-  let response: Response;
+async function refreshAccessToken(): Promise<string | null> {
+  if (refreshPromise) {
+    return refreshPromise;
+  }
+
+  refreshPromise = (async () => {
+    const tokens = getStoredTokens();
+    if (!tokens?.refresh_token) {
+      return null;
+    }
+
+    try {
+      const response = await fetch(buildApiUrl("/auth/refresh"), {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${tokens.refresh_token}`,
+        },
+      });
+      if (!response.ok) {
+        clearStoredTokens();
+        onUnauthorizedCallback?.();
+        return null;
+      }
+      const data = (await parseErrorOrJson(response)) as Partial<LoginResponse> | null;
+      if (data?.access_token && data?.refresh_token) {
+        setStoredTokens({
+          access_token: data.access_token,
+          refresh_token: data.refresh_token,
+        });
+        return data.access_token;
+      }
+      clearStoredTokens();
+      onUnauthorizedCallback?.();
+      return null;
+    } catch {
+      return null;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+
+  return refreshPromise;
+}
+
+async function executeFetch(
+  method: string,
+  url: string,
+  options?: ApiRequestOptions,
+  bearerToken?: string | null
+): Promise<Response> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  };
+  if (bearerToken) {
+    headers.Authorization = `Bearer ${bearerToken}`;
+  }
+  if (options?.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+
   try {
-    response = await fetch(url, {
-      method: "GET",
-      headers: {
-        Accept: "application/json",
-      },
+    return await fetch(url, {
+      method,
+      headers,
+      body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
       signal: options?.signal,
     });
   } catch (err) {
@@ -67,16 +180,27 @@ export async function apiGet<T>(
       "Unable to reach the HotelHGrand server. Please verify the backend service is running."
     );
   }
+}
 
-  let payload: unknown = null;
-  const contentType = response.headers.get("content-type") || "";
-  if (contentType.includes("application/json")) {
-    try {
-      payload = await response.json();
-    } catch {
-      payload = null;
+export async function apiRequest<T>(
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+  path: string,
+  options?: ApiRequestOptions
+): Promise<T> {
+  const url = buildApiUrl(path, options?.params);
+  const tokens = options?.auth ? getStoredTokens() : null;
+  const bearerToken = options?.tokenOverride ?? tokens?.access_token ?? null;
+
+  let response = await executeFetch(method, url, options, bearerToken);
+
+  if (response.status === 401 && options?.auth && !options?.tokenOverride && tokens?.refresh_token) {
+    const newToken = await refreshAccessToken();
+    if (newToken) {
+      response = await executeFetch(method, url, options, newToken);
     }
   }
+
+  const payload = await parseErrorOrJson(response);
 
   if (!response.ok) {
     const errPayload = (payload ?? {}) as Partial<ApiErrorPayload>;
@@ -90,4 +214,42 @@ export async function apiGet<T>(
   }
 
   return payload as T;
+}
+
+export async function apiGet<T>(
+  path: string,
+  options?: Omit<ApiRequestOptions, "body">
+): Promise<T> {
+  return apiRequest<T>("GET", path, options);
+}
+
+export async function apiPost<T>(
+  path: string,
+  body?: unknown,
+  options?: Omit<ApiRequestOptions, "body">
+): Promise<T> {
+  return apiRequest<T>("POST", path, { ...options, body });
+}
+
+export async function apiPut<T>(
+  path: string,
+  body?: unknown,
+  options?: Omit<ApiRequestOptions, "body">
+): Promise<T> {
+  return apiRequest<T>("PUT", path, { ...options, body });
+}
+
+export async function apiPatch<T>(
+  path: string,
+  body?: unknown,
+  options?: Omit<ApiRequestOptions, "body">
+): Promise<T> {
+  return apiRequest<T>("PATCH", path, { ...options, body });
+}
+
+export async function apiDelete<T>(
+  path: string,
+  options?: Omit<ApiRequestOptions, "body">
+): Promise<T> {
+  return apiRequest<T>("DELETE", path, options);
 }
