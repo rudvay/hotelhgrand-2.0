@@ -1,7 +1,7 @@
-import { BedDouble, RotateCcw } from "lucide-react";
+import { AlertTriangle, BedDouble, Building2, RefreshCw, RotateCcw } from "lucide-react";
 import { useMemo } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Button } from "../components/common/Button";
+import { Button, ButtonLink } from "../components/common/Button";
 import { RoomCard } from "../components/common/RoomCard";
 import { EmptyState, ErrorState, LoadingState } from "../components/common/StateFeedback";
 import { useAsyncData } from "../hooks/useAsyncData";
@@ -21,27 +21,56 @@ export function RoomsPage() {
   const categoryId = parsePositiveId(searchParams.get("category_id"));
 
   const branchesState = useAsyncData((signal) => fetchPublicBranches(signal), []);
-  const roomsState = useAsyncData(
+
+  // Unfiltered branch-scoped rooms provide stable category options even when a category filter is active.
+  const branchRoomsState = useAsyncData(
+    (signal) => fetchPublicRooms({ branch_id: branchId }, signal),
+    [branchId]
+  );
+
+  // Filtered query runs only when a category filter is selected; otherwise branchRoomsState serves both.
+  const filteredRoomsState = useAsyncData(
     (signal) =>
-      fetchPublicRooms(
-        {
-          branch_id: branchId,
-          category_id: categoryId,
-        },
-        signal
-      ),
+      categoryId !== null
+        ? fetchPublicRooms({ branch_id: branchId, category_id: categoryId }, signal)
+        : Promise.resolve(null),
     [branchId, categoryId]
   );
 
-  const categoriesFromRooms = useMemo(() => {
+  const activeRooms = categoryId !== null ? filteredRoomsState.data : branchRoomsState.data;
+  const roomsLoading = categoryId !== null ? filteredRoomsState.loading : branchRoomsState.loading;
+  const roomsError = categoryId !== null ? filteredRoomsState.error : branchRoomsState.error;
+  const reloadRooms = () => {
+    branchRoomsState.reload();
+    if (categoryId !== null) {
+      filteredRoomsState.reload();
+    }
+  };
+
+  const categoryOptions = useMemo(() => {
     const map = new Map<number, string>();
-    for (const room of roomsState.data ?? []) {
+    for (const room of branchRoomsState.data ?? []) {
       if (room.category) {
         map.set(room.category.id, room.category.name);
       }
     }
-    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
-  }, [roomsState.data]);
+    for (const room of filteredRoomsState.data ?? []) {
+      if (room.category && !map.has(room.category.id)) {
+        map.set(room.category.id, room.category.name);
+      }
+    }
+    if (categoryId !== null && !map.has(categoryId)) {
+      map.set(categoryId, `Category #${categoryId}`);
+    }
+    return Array.from(map.entries())
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [branchRoomsState.data, filteredRoomsState.data, categoryId]);
+
+  const selectedBranch = useMemo(
+    () => (branchId !== null ? branchesState.data?.find((b) => b.id === branchId) ?? null : null),
+    [branchesState.data, branchId]
+  );
 
   const updateFilter = (key: "branch_id" | "category_id", value: string) => {
     const next = new URLSearchParams(searchParams);
@@ -82,6 +111,7 @@ export function RoomsPage() {
               className="select"
               value={branchId ? String(branchId) : ""}
               onChange={(e) => updateFilter("branch_id", e.target.value)}
+              disabled={branchesState.loading && !branchesState.data}
             >
               <option value="">All active branches</option>
               {(branchesState.data ?? []).map((b) => (
@@ -89,6 +119,9 @@ export function RoomsPage() {
                   {b.name} ({b.city})
                 </option>
               ))}
+              {branchId !== null && !branchesState.loading && !selectedBranch ? (
+                <option value={branchId}>Branch #{branchId}</option>
+              ) : null}
             </select>
           </div>
 
@@ -103,7 +136,7 @@ export function RoomsPage() {
               onChange={(e) => updateFilter("category_id", e.target.value)}
             >
               <option value="">All categories</option>
-              {categoriesFromRooms.map((cat) => (
+              {categoryOptions.map((cat) => (
                 <option key={cat.id} value={cat.id}>
                   {cat.name}
                 </option>
@@ -113,8 +146,8 @@ export function RoomsPage() {
 
           <div className="field-group">
             <span className="field-label">Showing</span>
-            <div style={{ minHeight: "44px", display: "flex", alignItems: "center", fontWeight: 600 }}>
-              {roomsState.loading ? "Checking..." : `${roomsState.data?.length ?? 0} room(s)`}
+            <div className="catalog-showing-value" aria-live="polite">
+              {roomsLoading ? "Checking..." : `${activeRooms?.length ?? 0} room(s)`}
             </div>
           </div>
 
@@ -129,17 +162,53 @@ export function RoomsPage() {
           </Button>
         </div>
 
-        {roomsState.loading ? <LoadingState label="Loading rooms..." /> : null}
+        {!branchesState.loading && branchesState.error ? (
+          <div className="filter-alert-banner" role="alert">
+            <div className="branch-context-meta">
+              <AlertTriangle size={18} aria-hidden="true" />
+              <span>Could not load branch filter list: {branchesState.error}</span>
+            </div>
+            <Button variant="secondary" size="sm" onClick={branchesState.reload}>
+              <RefreshCw size={14} aria-hidden="true" />
+              Retry branches
+            </Button>
+          </div>
+        ) : null}
 
-        {!roomsState.loading && roomsState.error ? (
+        {branchId !== null ? (
+          <div className="branch-context-banner" role="region" aria-label="Selected branch">
+            <div className="branch-context-meta">
+              <Building2 size={17} aria-hidden="true" />
+              {selectedBranch ? (
+                <>
+                  <span className="badge badge-gold">{selectedBranch.code}</span>
+                  <span>
+                    Filtering rooms for <strong>{selectedBranch.name}</strong> ({selectedBranch.city})
+                  </span>
+                </>
+              ) : (
+                <span>
+                  Filtering rooms for <strong>Branch #{branchId}</strong>
+                </span>
+              )}
+            </div>
+            <ButtonLink to="/branches" variant="ghost" size="sm">
+              Browse all branches
+            </ButtonLink>
+          </div>
+        ) : null}
+
+        {roomsLoading ? <LoadingState label="Loading rooms..." /> : null}
+
+        {!roomsLoading && roomsError ? (
           <ErrorState
             title="Unable to load rooms"
-            message={roomsState.error}
-            onRetry={roomsState.reload}
+            message={roomsError}
+            onRetry={reloadRooms}
           />
         ) : null}
 
-        {!roomsState.loading && !roomsState.error && roomsState.data && roomsState.data.length === 0 ? (
+        {!roomsLoading && !roomsError && activeRooms && activeRooms.length === 0 ? (
           <EmptyState
             icon={<BedDouble size={24} />}
             title="No rooms match your selection"
@@ -154,9 +223,9 @@ export function RoomsPage() {
           />
         ) : null}
 
-        {!roomsState.loading && !roomsState.error && roomsState.data && roomsState.data.length > 0 ? (
+        {!roomsLoading && !roomsError && activeRooms && activeRooms.length > 0 ? (
           <div className="grid grid-3">
-            {roomsState.data.map((room) => (
+            {activeRooms.map((room) => (
               <RoomCard key={room.id} room={room} />
             ))}
           </div>

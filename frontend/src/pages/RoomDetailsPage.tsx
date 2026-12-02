@@ -8,8 +8,8 @@ import {
   Users,
   XCircle,
 } from "lucide-react";
-import { useState, type FormEvent } from "react";
-import { useParams } from "react-router-dom";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Link, useLocation, useParams } from "react-router-dom";
 import suiteAmbienceImg from "../assets/suite-ambience.jpg";
 import { Button, ButtonLink } from "../components/common/Button";
 import { Card, CardBody } from "../components/common/Card";
@@ -17,28 +17,16 @@ import { EmptyState, ErrorState, LoadingState } from "../components/common/State
 import { useAsyncData } from "../hooks/useAsyncData";
 import { fetchPublicAvailability, fetchPublicRoom } from "../services/publicApi";
 import type { BookingType, PublicAvailabilityResponse } from "../types/api";
+import { validateAvailabilityInput } from "../utils/availability";
+import { formatInr } from "../utils/format";
 
-function formatInr(amount: number): string {
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(amount);
-}
-
-function toIsoWithOffset(localDatetime: string): string | null {
-  if (!localDatetime) {
-    return null;
-  }
-  const date = new Date(localDatetime);
-  if (Number.isNaN(date.getTime())) {
-    return null;
-  }
-  return date.toISOString();
+interface RoomLocationState {
+  backTo?: string;
 }
 
 export function RoomDetailsPage() {
   const { roomId } = useParams<{ roomId: string }>();
+  const location = useLocation();
   const parsedId = Number(roomId);
   const validId = Number.isInteger(parsedId) && parsedId >= 1;
 
@@ -60,35 +48,89 @@ export function RoomDetailsPage() {
   const [availError, setAvailError] = useState<string | null>(null);
   const [availResult, setAvailResult] = useState<PublicAvailabilityResponse | null>(null);
 
+  const requestSeqRef = useRef(0);
+  const availAbortRef = useRef<AbortController | null>(null);
+
+  const clearAvailabilityState = useCallback(() => {
+    requestSeqRef.current += 1;
+    availAbortRef.current?.abort();
+    availAbortRef.current = null;
+    setCheckingAvail(false);
+    setAvailError(null);
+    setAvailResult(null);
+  }, []);
+
+  useEffect(() => {
+    clearAvailabilityState();
+    return () => {
+      availAbortRef.current?.abort();
+    };
+  }, [roomId, clearAvailabilityState]);
+
+  const routeState = location.state as RoomLocationState | null;
+  const backToRoomsUrl =
+    routeState?.backTo && routeState.backTo.startsWith("/rooms")
+      ? routeState.backTo
+      : room
+        ? `/rooms?branch_id=${room.branch_id}`
+        : "/rooms";
+
   const handleAvailabilityCheck = async (e: FormEvent) => {
     e.preventDefault();
     if (!room) {
       return;
     }
 
-    const checkInIso = toIsoWithOffset(checkInLocal);
-    const checkOutIso = toIsoWithOffset(checkOutLocal);
-    if (!checkInIso || !checkOutIso) {
-      setAvailError("Please choose valid check-in and check-out date/time values.");
-      setAvailResult(null);
+    const category = room.category;
+    const validation = validateAvailabilityInput({
+      bookingType,
+      checkInLocal,
+      checkOutLocal,
+      guestCountInput: guestCount,
+      minBookingHours: category?.min_booking_hours ?? 1,
+      maxOccupancy: category?.max_occupancy,
+    });
+
+    if (!validation.ok) {
+      clearAvailabilityState();
+      setAvailError(validation.error);
       return;
     }
 
+    availAbortRef.current?.abort();
+    const controller = new AbortController();
+    availAbortRef.current = controller;
+    const seq = ++requestSeqRef.current;
+
     setCheckingAvail(true);
     setAvailError(null);
+    setAvailResult(null);
+
     try {
-      const response = await fetchPublicAvailability({
-        room_id: room.id,
-        booking_type: bookingType,
-        check_in_at: checkInIso,
-        check_out_at: checkOutIso,
-        guest_count: Number(guestCount) >= 1 ? Number(guestCount) : 1,
-      });
+      const response = await fetchPublicAvailability(
+        {
+          room_id: room.id,
+          booking_type: bookingType,
+          check_in_at: validation.checkInIso,
+          check_out_at: validation.checkOutIso,
+          guest_count: validation.guestCount,
+        },
+        controller.signal
+      );
+      if (seq !== requestSeqRef.current || controller.signal.aborted) {
+        return;
+      }
       setAvailResult(response);
+      setCheckingAvail(false);
     } catch (err) {
+      if (seq !== requestSeqRef.current || controller.signal.aborted) {
+        return;
+      }
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
       setAvailResult(null);
       setAvailError(err instanceof Error ? err.message : "Failed to check availability.");
-    } finally {
       setCheckingAvail(false);
     }
   };
@@ -106,15 +148,19 @@ export function RoomDetailsPage() {
   if (error || !room) {
     return (
       <section className="section">
-        <div className="container" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+        <div className="container detail-main-col">
           <div>
-            <ButtonLink to="/rooms" variant="ghost" size="sm">
+            <ButtonLink to={backToRoomsUrl} variant="ghost" size="sm">
               <ArrowLeft size={16} aria-hidden="true" />
               Back to rooms
             </ButtonLink>
           </div>
           {error ? (
-            <ErrorState title="Room unavailable" message={error} onRetry={validId ? reload : undefined} />
+            <ErrorState
+              title="Room unavailable"
+              message={error}
+              onRetry={validId ? reload : undefined}
+            />
           ) : (
             <EmptyState title="Room not found" message="The requested room could not be found." />
           )}
@@ -126,19 +172,20 @@ export function RoomDetailsPage() {
   const category = room.category;
   const branch = room.branch;
   const matchedAvailableRoom = availResult?.available_rooms.find((r) => r.id === room.id);
+  const minHours = category?.min_booking_hours ?? 1;
 
   return (
     <section className="section">
       <div className="container">
-        <div style={{ marginBottom: "24px" }}>
-          <ButtonLink to="/rooms" variant="ghost" size="sm">
+        <div className="detail-back-row">
+          <ButtonLink to={backToRoomsUrl} variant="ghost" size="sm">
             <ArrowLeft size={16} aria-hidden="true" />
             Back to rooms
           </ButtonLink>
         </div>
 
         <div className="detail-layout">
-          <div style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
+          <div className="detail-main-col">
             <figure className="hero-media-frame" style={{ margin: 0 }}>
               <img
                 src={suiteAmbienceImg}
@@ -150,8 +197,8 @@ export function RoomDetailsPage() {
             </figure>
 
             <Card>
-              <CardBody style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+              <CardBody className="detail-card-body">
+                <div className="detail-badges-row">
                   {category ? <span className="badge badge-gold">{category.name}</span> : null}
                   {room.floor !== null ? (
                     <span className="badge badge-navy">
@@ -164,28 +211,31 @@ export function RoomDetailsPage() {
                 <div>
                   <h1>Room {room.room_number}</h1>
                   {branch ? (
-                    <div className="meta-item" style={{ marginTop: "8px" }}>
-                      <MapPin size={16} style={{ flexShrink: 0, marginTop: "3px" }} aria-hidden="true" />
+                    <Link
+                      to={`/rooms?branch_id=${room.branch_id}`}
+                      className="detail-branch-link"
+                    >
+                      <MapPin size={16} style={{ flexShrink: 0 }} aria-hidden="true" />
                       <span>
                         {branch.name}, {branch.city}
                       </span>
-                    </div>
-                  ) : null}
+                    </Link>
+                  ) : (
+                    <Link
+                      to={`/rooms?branch_id=${room.branch_id}`}
+                      className="detail-branch-link"
+                    >
+                      <MapPin size={16} style={{ flexShrink: 0 }} aria-hidden="true" />
+                      <span>View branch rooms</span>
+                    </Link>
+                  )}
                 </div>
 
                 {category?.description ? <p>{category.description}</p> : null}
 
                 {category ? (
                   <>
-                    <div
-                      style={{
-                        display: "flex",
-                        flexWrap: "wrap",
-                        gap: "16px",
-                        paddingTop: "8px",
-                        borderTop: "1px solid var(--color-border)",
-                      }}
-                    >
+                    <div className="detail-specs-row">
                       <span className="meta-item">
                         <Users size={16} aria-hidden="true" />
                         Maximum occupancy: {category.max_occupancy} guest
@@ -202,16 +252,12 @@ export function RoomDetailsPage() {
                       <div className="pricing-tile">
                         <div className="field-label">Base Hourly Rate</div>
                         <div className="price-figure">{formatInr(category.base_hourly_rate)}</div>
-                        <div style={{ fontSize: "0.8125rem", color: "var(--color-text-muted)" }}>
-                          per whole hour
-                        </div>
+                        <div className="rate-subtext">per whole hour</div>
                       </div>
                       <div className="pricing-tile">
                         <div className="field-label">Base Full-Day Rate</div>
                         <div className="price-figure">{formatInr(category.base_full_day_rate)}</div>
-                        <div style={{ fontSize: "0.8125rem", color: "var(--color-text-muted)" }}>
-                          per 24-hour day
-                        </div>
+                        <div className="rate-subtext">per 24-hour day</div>
                       </div>
                     </div>
                   </>
@@ -220,10 +266,10 @@ export function RoomDetailsPage() {
             </Card>
           </div>
 
-          <Card>
-            <CardBody style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                <CalendarClock size={20} style={{ color: "var(--color-gold-text)" }} aria-hidden="true" />
+          <Card className="avail-card">
+            <CardBody className="detail-card-body">
+              <div className="avail-header">
+                <CalendarClock size={20} className="avail-header-icon" aria-hidden="true" />
                 <h2>Check Availability</h2>
               </div>
               <p style={{ fontSize: "0.9375rem" }}>
@@ -231,7 +277,7 @@ export function RoomDetailsPage() {
                 the live booking availability API.
               </p>
 
-              <form onSubmit={handleAvailabilityCheck} style={{ display: "grid", gap: "16px" }}>
+              <form onSubmit={handleAvailabilityCheck} className="avail-form" noValidate>
                 <div className="field-group">
                   <label htmlFor="stay-type" className="field-label">
                     Stay option
@@ -240,11 +286,20 @@ export function RoomDetailsPage() {
                     id="stay-type"
                     className="select"
                     value={bookingType}
-                    onChange={(e) => setBookingType(e.target.value as BookingType)}
+                    onChange={(e) => {
+                      setBookingType(e.target.value as BookingType);
+                      clearAvailabilityState();
+                    }}
+                    aria-describedby="stay-type-hint"
                   >
                     <option value="hourly">Hourly stay</option>
                     <option value="full_day">Full-day stay (24h increments)</option>
                   </select>
+                  <p id="stay-type-hint" className="field-hint">
+                    {bookingType === "hourly"
+                      ? `Whole-hour window required (minimum ${minHours} hour${minHours === 1 ? "" : "s"}).`
+                      : "Exact 24-hour day increments required (minimum 1 full day)."}
+                  </p>
                 </div>
 
                 <div className="field-group">
@@ -256,7 +311,10 @@ export function RoomDetailsPage() {
                     type="datetime-local"
                     className="input"
                     value={checkInLocal}
-                    onChange={(e) => setCheckInLocal(e.target.value)}
+                    onChange={(e) => {
+                      setCheckInLocal(e.target.value);
+                      clearAvailabilityState();
+                    }}
                     required
                   />
                 </div>
@@ -270,7 +328,10 @@ export function RoomDetailsPage() {
                     type="datetime-local"
                     className="input"
                     value={checkOutLocal}
-                    onChange={(e) => setCheckOutLocal(e.target.value)}
+                    onChange={(e) => {
+                      setCheckOutLocal(e.target.value);
+                      clearAvailabilityState();
+                    }}
                     required
                   />
                 </div>
@@ -284,11 +345,22 @@ export function RoomDetailsPage() {
                     type="number"
                     min={1}
                     max={category?.max_occupancy ?? 10}
+                    step={1}
                     className="input"
                     value={guestCount}
-                    onChange={(e) => setGuestCount(e.target.value)}
+                    onChange={(e) => {
+                      setGuestCount(e.target.value);
+                      clearAvailabilityState();
+                    }}
+                    aria-describedby="guest-count-hint"
                     required
                   />
+                  {category ? (
+                    <p id="guest-count-hint" className="field-hint">
+                      Maximum occupancy: {category.max_occupancy} guest
+                      {category.max_occupancy === 1 ? "" : "s"}.
+                    </p>
+                  ) : null}
                 </div>
 
                 <Button type="submit" variant="primary" disabled={checkingAvail}>
@@ -297,41 +369,20 @@ export function RoomDetailsPage() {
               </form>
 
               {availError ? (
-                <div
-                  role="alert"
-                  style={{
-                    padding: "12px 14px",
-                    borderRadius: "var(--radius-sm)",
-                    backgroundColor: "var(--color-danger-soft)",
-                    color: "var(--color-danger)",
-                    fontSize: "0.875rem",
-                    fontWeight: 600,
-                  }}
-                >
+                <div className="avail-banner avail-banner-error" role="alert">
                   {availError}
                 </div>
               ) : null}
 
               {availResult ? (
                 matchedAvailableRoom ? (
-                  <div
-                    role="status"
-                    style={{
-                      padding: "16px",
-                      borderRadius: "var(--radius-md)",
-                      backgroundColor: "var(--color-success-soft)",
-                      border: "1px solid color-mix(in srgb, var(--color-success) 35%, transparent)",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: "8px",
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", gap: "8px", color: "var(--color-success)", fontWeight: 700 }}>
+                  <div className="avail-banner avail-banner-success" role="status">
+                    <div className="avail-banner-title">
                       <CheckCircle2 size={18} aria-hidden="true" />
                       Available for selected time slot
                     </div>
                     {matchedAvailableRoom.estimated_total !== undefined ? (
-                      <div style={{ fontSize: "0.9375rem", color: "var(--color-text)" }}>
+                      <div style={{ color: "var(--color-text)" }}>
                         Estimated total ({matchedAvailableRoom.duration_units}{" "}
                         {bookingType === "hourly" ? "hr" : "day"}
                         {matchedAvailableRoom.duration_units === 1 ? "" : "s"}):{" "}
@@ -340,19 +391,8 @@ export function RoomDetailsPage() {
                     ) : null}
                   </div>
                 ) : (
-                  <div
-                    role="status"
-                    style={{
-                      padding: "16px",
-                      borderRadius: "var(--radius-md)",
-                      backgroundColor: "var(--color-warning-soft)",
-                      border: "1px solid color-mix(in srgb, var(--color-warning) 35%, transparent)",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: "6px",
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", gap: "8px", fontWeight: 700 }}>
+                  <div className="avail-banner avail-banner-warning" role="status">
+                    <div className="avail-banner-title">
                       <XCircle size={18} aria-hidden="true" />
                       Not available for this selection
                     </div>

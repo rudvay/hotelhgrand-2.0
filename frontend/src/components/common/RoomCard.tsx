@@ -1,35 +1,33 @@
 import { ArrowRight, Clock, Layers, MapPin, Users } from "lucide-react";
+import { useLocation } from "react-router-dom";
 import type { PublicRoom } from "../../types/api";
+import { formatInr } from "../../utils/format";
 import { ButtonLink } from "./Button";
 import { Card, CardBody } from "./Card";
 
-function formatInr(amount: number): string {
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(amount);
-}
-
 export function RoomCard({ room }: { room: PublicRoom }) {
+  const location = useLocation();
   const category = room.category;
   const branch = room.branch;
+  const backTo = `${location.pathname}${location.search}`;
 
   return (
     <Card interactive>
-      <CardBody style={{ display: "flex", flexDirection: "column", gap: "16px", height: "100%" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
-          <div>
-            {category ? <span className="badge badge-gold">{category.name}</span> : null}
-            <h3 style={{ marginTop: "10px" }}>Room {room.room_number}</h3>
+      <CardBody className="room-card-body">
+        <div className="room-card-header">
+          <div className="room-card-top">
+            {category ? <span className="badge badge-gold">{category.name}</span> : <span />}
+            {room.floor !== null ? (
+              <span className="badge badge-navy">
+                <Layers size={12} aria-hidden="true" />
+                Floor {room.floor}
+              </span>
+            ) : null}
           </div>
-          {room.floor !== null ? (
-            <span className="badge badge-navy">
-              <Layers size={12} aria-hidden="true" />
-              Floor {room.floor}
-            </span>
-          ) : null}
+          <h3>Room {room.room_number}</h3>
         </div>
+
+        <div className="room-card-divider" aria-hidden="true" />
 
         {branch ? (
           <div className="meta-item">
@@ -40,46 +38,51 @@ export function RoomCard({ room }: { room: PublicRoom }) {
           </div>
         ) : null}
 
-        {category?.description ? <p style={{ fontSize: "0.9375rem" }}>{category.description}</p> : null}
+        {category?.description ? <p className="room-card-desc">{category.description}</p> : null}
 
         {category ? (
           <>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", fontSize: "0.875rem", color: "var(--color-text-secondary)" }}>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+            <div className="room-specs-row">
+              <span className="room-spec-item">
                 <Users size={15} aria-hidden="true" />
                 Up to {category.max_occupancy} guest{category.max_occupancy === 1 ? "" : "s"}
               </span>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+              <span className="room-spec-item">
                 <Clock size={15} aria-hidden="true" />
                 Min {category.min_booking_hours} hr{category.min_booking_hours === 1 ? "" : "s"}
               </span>
             </div>
 
-            <div className="pricing-grid" style={{ marginTop: "auto" }}>
+            <div className="pricing-grid">
               <div className="pricing-tile">
                 <div className="field-label">Hourly rate</div>
-                <div style={{ fontWeight: 700, fontSize: "1.0625rem" }}>
-                  {formatInr(category.base_hourly_rate)}
-                  <span style={{ fontWeight: 500, fontSize: "0.8125rem", color: "var(--color-text-muted)" }}>
-                    {" "}/ hr
-                  </span>
+                <div className="room-rate-value">
+                  {formatInr(category.base_hourly_rate)}{" "}
+                  <span className="room-rate-unit">/ hr</span>
                 </div>
               </div>
               <div className="pricing-tile">
                 <div className="field-label">Full-day rate</div>
-                <div style={{ fontWeight: 700, fontSize: "1.0625rem" }}>
-                  {formatInr(category.base_full_day_rate)}
-                  <span style={{ fontWeight: 500, fontSize: "0.8125rem", color: "var(--color-text-muted)" }}>
-                    {" "}/ day
-                  </span>
+                <div className="room-rate-value">
+                  {formatInr(category.base_full_day_rate)}{" "}
+                  <span className="room-rate-unit">/ day</span>
                 </div>
               </div>
             </div>
           </>
         ) : null}
 
-        <div>
-          <ButtonLink to={`/rooms/${room.id}`} variant="secondary" size="sm">
+        <div className="room-card-footer">
+          <span className="rate-subtext">
+            {branch ? branch.city : "Active room"}
+          </span>
+          <ButtonLink
+            to={`/rooms/${room.id}`}
+            state={{ backTo }}
+            variant="primary"
+            size="sm"
+            aria-label={`View details for room ${room.room_number}`}
+          >
             View room details
             <ArrowRight size={15} aria-hidden="true" />
           </ButtonLink>
