@@ -449,6 +449,156 @@ class TestHotelModels(unittest.TestCase):
             db.session.flush()
         db.session.rollback()
 
+    def test_room_defaults_to_ac_and_supports_non_ac(self):
+        self.assertTrue(self.room_a.is_ac)
+        non_ac_room = Room(
+            branch_id=self.branch_a.id,
+            category_id=self.cat_a.id,
+            room_number="102",
+            floor=1,
+            is_ac=False,
+        )
+        db.session.add(non_ac_room)
+        db.session.commit()
+
+        refreshed = db.session.get(Room, non_ac_room.id)
+        self.assertFalse(refreshed.is_ac)
+        self.assertTrue(db.session.get(Room, self.room_a.id).is_ac)
+
+    def test_room_amenities_storage_trimming_dedup_and_validation(self):
+        # Default and NULL amenities resolve to empty list
+        self.assertEqual(self.room_a.amenities, [])
+
+        raw_null_room = Room(
+            branch_id=self.branch_a.id,
+            category_id=self.cat_a.id,
+            room_number="103",
+            amenities=None,
+        )
+        db.session.add(raw_null_room)
+        db.session.commit()
+        self.assertEqual(db.session.get(Room, raw_null_room.id).amenities, [])
+
+        # Raw SQL NULL in amenities also resolves to [] when read via ORM
+        db.session.execute(
+            text("UPDATE rooms SET amenities = NULL WHERE id = :rid"),
+            {"rid": raw_null_room.id},
+        )
+        db.session.expire(raw_null_room)
+        self.assertEqual(db.session.get(Room, raw_null_room.id).amenities, [])
+
+        # Trimming and case-insensitive deduplication preserving first casing
+        room_with_amenities = Room(
+            branch_id=self.branch_a.id,
+            category_id=self.cat_a.id,
+            room_number="104",
+            amenities=["  Wi-Fi ", "TV", "wi-fi", "Work Desk  ", "WORK DESK", "Balcony"],
+        )
+        db.session.add(room_with_amenities)
+        db.session.commit()
+        refreshed = db.session.get(Room, room_with_amenities.id)
+        self.assertEqual(refreshed.amenities, ["Wi-Fi", "TV", "Work Desk", "Balcony"])
+
+        # Empty/whitespace-only amenity entries, non-list, non-string, and oversized lists rejected
+        for invalid_amenities in (
+            [""],
+            ["Wi-Fi", "   "],
+            "Wi-Fi",
+            [123],
+            ["X" * 51],
+            [f"Amenity {i}" for i in range(31)],
+        ):
+            with self.assertRaises(ValueError):
+                Room(
+                    branch_id=self.branch_a.id,
+                    category_id=self.cat_a.id,
+                    room_number="105",
+                    amenities=invalid_amenities,
+                )
+
+    def test_room_override_validation_and_db_check_constraints(self):
+        invalid_cases = [
+            {"hourly_rate": Decimal("-0.01")},
+            {"full_day_rate": Decimal("-10.00")},
+            {"min_booking_hours": 0},
+            {"min_booking_hours": -2},
+            {"max_occupancy": 0},
+            {"max_occupancy": -1},
+        ]
+        for kwargs in invalid_cases:
+            bad_room = Room(
+                branch_id=self.branch_a.id,
+                category_id=self.cat_a.id,
+                room_number="106",
+                **kwargs,
+            )
+            db.session.add(bad_room)
+            with self.assertRaises(ValueError):
+                db.session.flush()
+            db.session.rollback()
+
+        # DB-level check constraints enforce valid bounds on raw SQL updates
+        for sql_update in (
+            "UPDATE rooms SET hourly_rate = -1.00 WHERE id = :rid",
+            "UPDATE rooms SET full_day_rate = -5.00 WHERE id = :rid",
+            "UPDATE rooms SET min_booking_hours = 0 WHERE id = :rid",
+            "UPDATE rooms SET max_occupancy = 0 WHERE id = :rid",
+        ):
+            with self.assertRaises(IntegrityError):
+                db.session.execute(text(sql_update), {"rid": self.room_a.id})
+            db.session.rollback()
+
+    def test_room_effective_inheritance_overrides_and_category_updates(self):
+        # self.room_a has NULL overrides -> inherits self.cat_a defaults
+        self.assertIsNone(self.room_a.hourly_rate)
+        self.assertIsNone(self.room_a.full_day_rate)
+        self.assertIsNone(self.room_a.min_booking_hours)
+        self.assertIsNone(self.room_a.max_occupancy)
+        self.assertEqual(self.room_a.effective_hourly_rate, Decimal("750.00"))
+        self.assertEqual(self.room_a.effective_full_day_rate, Decimal("4500.00"))
+        self.assertEqual(self.room_a.effective_min_booking_hours, 2)
+        self.assertEqual(self.room_a.effective_max_occupancy, 3)
+
+        # Room with explicit overrides takes precedence over category defaults
+        overridden_room = Room(
+            branch_id=self.branch_a.id,
+            category_id=self.cat_a.id,
+            room_number="107",
+            is_ac=False,
+            hourly_rate=Decimal("600.00"),
+            full_day_rate=Decimal("3800.00"),
+            min_booking_hours=3,
+            max_occupancy=4,
+        )
+        db.session.add(overridden_room)
+        db.session.commit()
+
+        self.assertEqual(overridden_room.effective_hourly_rate, Decimal("600.00"))
+        self.assertEqual(overridden_room.effective_full_day_rate, Decimal("3800.00"))
+        self.assertEqual(overridden_room.effective_min_booking_hours, 3)
+        self.assertEqual(overridden_room.effective_max_occupancy, 4)
+
+        # Updating category defaults affects only rooms inheriting those values
+        self.cat_a.base_hourly_rate = Decimal("850.00")
+        self.cat_a.base_full_day_rate = Decimal("5000.00")
+        self.cat_a.min_booking_hours = 4
+        self.cat_a.max_occupancy = 5
+        db.session.commit()
+
+        db.session.refresh(self.room_a)
+        db.session.refresh(overridden_room)
+        self.assertEqual(self.room_a.effective_hourly_rate, Decimal("850.00"))
+        self.assertEqual(self.room_a.effective_full_day_rate, Decimal("5000.00"))
+        self.assertEqual(self.room_a.effective_min_booking_hours, 4)
+        self.assertEqual(self.room_a.effective_max_occupancy, 5)
+
+        self.assertEqual(overridden_room.effective_hourly_rate, Decimal("600.00"))
+        self.assertEqual(overridden_room.effective_full_day_rate, Decimal("3800.00"))
+        self.assertEqual(overridden_room.effective_min_booking_hours, 3)
+        self.assertEqual(overridden_room.effective_max_occupancy, 4)
+        self.assertEqual(overridden_room.category_id, self.cat_a.id)
+        self.assertEqual(overridden_room.branch_id, self.branch_a.id)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
