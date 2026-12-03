@@ -10,6 +10,7 @@ import {
 import { clearStoredTokens, getStoredTokens, registerUnauthorizedHandler } from "../services/api";
 import { fetchCurrentUser, loginWithCredentials, logoutSession } from "../services/authApi";
 import type { AuthUser } from "../types/api";
+import { isStaffRole } from "../utils/access";
 
 interface AuthContextValue {
   user: AuthUser | null;
@@ -102,7 +103,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const isStaff = user?.role === "owner" || user?.role === "branch_manager";
+  const isStaff = isStaffRole(user);
 
   const value = useMemo<AuthContextValue>(
     () => ({

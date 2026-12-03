@@ -773,6 +773,7 @@ export function RoomFormModal({
                 }
               >
                 <option value="available">Available</option>
+                <option value="cleaning">Cleaning</option>
                 {isEdit && room?.status === "occupied" ? (
                   <option value="occupied">Occupied (checked-in booking active)</option>
                 ) : null}

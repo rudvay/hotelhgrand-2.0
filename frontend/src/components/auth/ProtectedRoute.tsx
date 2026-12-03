@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import type { UserRole } from "../../types/api";
+import { evaluateRouteAccess } from "../../utils/access";
 import { ButtonLink } from "../common/Button";
 import { LoadingState } from "../common/StateFeedback";
 
@@ -15,8 +16,9 @@ export function ProtectedRoute({
 }) {
   const { user, loading } = useAuth();
   const location = useLocation();
+  const decision = evaluateRouteAccess(user, loading, allowedRoles);
 
-  if (loading) {
+  if (decision === "loading") {
     return (
       <section className="section">
         <div className="container">
@@ -26,7 +28,7 @@ export function ProtectedRoute({
     );
   }
 
-  if (!user) {
+  if (decision === "unauthenticated") {
     return (
       <Navigate
         to="/login"
@@ -36,7 +38,7 @@ export function ProtectedRoute({
     );
   }
 
-  if (!allowedRoles.includes(user.role)) {
+  if (decision === "forbidden") {
     return (
       <section className="section">
         <div className="container">
@@ -46,9 +48,9 @@ export function ProtectedRoute({
             </div>
             <h1>Access Restricted</h1>
             <p style={{ maxWidth: "54ch" }}>
-              Internal room inventory management is restricted to HotelHGrand Owners and Branch
-              Managers. Your current account ({user.role}) does not have permission to view this
-              workspace.
+              Internal hotel operations and room management are restricted to HotelHGrand Owners and
+              Branch Managers. Your current account ({user?.role}) does not have permission to view
+              this workspace.
             </p>
             <ButtonLink to="/rooms" variant="primary">
               Browse Customer Room Catalog

@@ -17,6 +17,8 @@ function statusBadgeClass(status: StaffRoom["status"]): string {
       return "badge-success";
     case "occupied":
       return "badge-navy";
+    case "cleaning":
+      return "badge-gold";
     case "maintenance":
       return "badge-warning";
     case "out_of_service":
@@ -30,6 +32,8 @@ function statusLabel(status: StaffRoom["status"]): string {
       return "Available";
     case "occupied":
       return "Occupied";
+    case "cleaning":
+      return "Cleaning";
     case "maintenance":
       return "Maintenance";
     case "out_of_service":

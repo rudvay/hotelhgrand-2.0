@@ -4,6 +4,7 @@ import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { Button, ButtonLink } from "../components/common/Button";
 import { Card, CardBody } from "../components/common/Card";
 import { useAuth } from "../context/AuthContext";
+import { resolvePostLoginPath } from "../utils/access";
 
 interface LoginLocationState {
   from?: string;
@@ -43,9 +44,14 @@ export function LoginPage() {
               </p>
               <div className="auth-actions-row">
                 {isStaff ? (
-                  <ButtonLink to="/manage/rooms" variant="primary">
-                    Open Room Inventory
-                  </ButtonLink>
+                  <>
+                    <ButtonLink to="/manage/operations" variant="primary">
+                      Open Operations
+                    </ButtonLink>
+                    <ButtonLink to="/manage/rooms" variant="secondary">
+                      Open Room Inventory
+                    </ButtonLink>
+                  </>
                 ) : null}
                 <ButtonLink to="/rooms" variant="secondary">
                   Browse Public Rooms
@@ -70,17 +76,7 @@ export function LoginPage() {
     setError(null);
     try {
       const signedInUser = await login(cleanedEmail, password);
-      const staffRole =
-        signedInUser.role === "owner" || signedInUser.role === "branch_manager";
-      if (staffRole) {
-        const target =
-          routeState?.from && routeState.from.startsWith("/manage")
-            ? routeState.from
-            : "/manage/rooms";
-        navigate(target, { replace: true });
-      } else {
-        navigate("/rooms", { replace: true });
-      }
+      navigate(resolvePostLoginPath(signedInUser, routeState?.from), { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to sign in. Please try again.");
     } finally {

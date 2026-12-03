@@ -7,9 +7,11 @@ import { BranchesPage } from "./pages/BranchesPage";
 import { HomePage } from "./pages/HomePage";
 import { LoginPage } from "./pages/LoginPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
+import { OperationsPage } from "./pages/OperationsPage";
 import { RoomDetailsPage } from "./pages/RoomDetailsPage";
 import { RoomManagementPage } from "./pages/RoomManagementPage";
 import { RoomsPage } from "./pages/RoomsPage";
+import { STAFF_ROLES } from "./utils/access";
 
 export function App() {
   return (
@@ -24,9 +26,17 @@ export function App() {
               <Route path="/rooms/:roomId" element={<RoomDetailsPage />} />
               <Route path="/login" element={<LoginPage />} />
               <Route
+                path="/manage/operations"
+                element={
+                  <ProtectedRoute allowedRoles={STAFF_ROLES}>
+                    <OperationsPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
                 path="/manage/rooms"
                 element={
-                  <ProtectedRoute allowedRoles={["owner", "branch_manager"]}>
+                  <ProtectedRoute allowedRoles={STAFF_ROLES}>
                     <RoomManagementPage />
                   </ProtectedRoute>
                 }

@@ -11,15 +11,18 @@ const PUBLIC_NAV_ITEMS = [
   { to: "/rooms", label: "Rooms", end: false },
 ];
 
+const STAFF_NAV_ITEMS = [
+  { to: "/manage/operations", label: "Operations", end: false },
+  { to: "/manage/rooms", label: "Manage Rooms", end: false },
+];
+
 export function Navbar() {
   const { theme, toggleTheme } = useTheme();
   const { user, isStaff, logout } = useAuth();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  const navItems = isStaff
-    ? [...PUBLIC_NAV_ITEMS, { to: "/manage/rooms", label: "Manage Rooms", end: false }]
-    : PUBLIC_NAV_ITEMS;
+  const navItems = isStaff ? [...PUBLIC_NAV_ITEMS, ...STAFF_NAV_ITEMS] : PUBLIC_NAV_ITEMS;
 
   const linkClass = ({ isActive }: { isActive: boolean }) =>
     isActive ? "nav-link nav-link-active" : "nav-link";

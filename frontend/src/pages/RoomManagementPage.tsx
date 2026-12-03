@@ -49,6 +49,8 @@ function statusBadgeClass(status: RoomStatus): string {
       return "badge-success";
     case "occupied":
       return "badge-navy";
+    case "cleaning":
+      return "badge-gold";
     case "maintenance":
       return "badge-warning";
     case "out_of_service":
@@ -62,6 +64,8 @@ function statusLabel(status: RoomStatus): string {
       return "Available";
     case "occupied":
       return "Occupied";
+    case "cleaning":
+      return "Cleaning";
     case "maintenance":
       return "Maintenance";
     case "out_of_service":
@@ -512,6 +516,7 @@ export function RoomManagementPage() {
                   <option value="">All statuses</option>
                   <option value="available">Available</option>
                   <option value="occupied">Occupied</option>
+                  <option value="cleaning">Cleaning</option>
                   <option value="maintenance">Maintenance</option>
                   <option value="out_of_service">Out of Service</option>
                 </select>
