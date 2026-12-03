@@ -649,10 +649,31 @@ class TestAvailabilityAndDoubleBookingPrevention(unittest.TestCase):
             ).get_json()["available_count"],
             1,
         )
-        # Check-out frees original slot
+        # Check-out transitions room to cleaning (blocked until housekeeping marks available)
+        co_resp = self.client.patch(
+            f"/api/bookings/{b3}/check-out", headers=self._auth(self.hyd_tok)
+        )
+        self.assertEqual(co_resp.status_code, 200)
+        db.session.expire_all()
+        self.assertEqual(db.session.get(Room, self.room_hyd_101.id).status, "cleaning")
+        self.assertEqual(
+            self.client.get(
+                self._avail_url(
+                    room_id=self.room_hyd_101.id,
+                    check_in_at=t_in.isoformat(),
+                    check_out_at=t_out.isoformat(),
+                ),
+                headers=self._auth(self.cust2_tok),
+            ).get_json()["available_count"],
+            0,
+        )
+
+        # Marking cleaning complete restores room to available and releases the slot
         self.assertEqual(
             self.client.patch(
-                f"/api/bookings/{b3}/check-out", headers=self._auth(self.hyd_tok)
+                f"/api/rooms/{self.room_hyd_101.id}/status",
+                headers=self._auth(self.hyd_tok),
+                json={"status": "available"},
             ).status_code,
             200,
         )
@@ -1070,6 +1091,57 @@ class TestAvailabilityAndDoubleBookingPrevention(unittest.TestCase):
         )
         self.assertEqual(bk_resp.status_code, 409)
         self.assertEqual(bk_resp.get_json()["error"], "room_unavailable")
+
+    def test_compute_duration_and_pricing_override_and_default_compatibility(self):
+        # room_hyd_101 inherits Deluxe rates (750/hr, 4500/day, min_booking_hours=2)
+        t_in = datetime(2026, 12, 31, 10, 0, tzinfo=timezone.utc)
+
+        # Default 4-argument call uses room's current effective rates
+        units, rate, total, err = avail_svc.compute_duration_and_pricing(
+            "hourly", t_in, t_in + timedelta(hours=3), self.room_hyd_101
+        )
+        self.assertIsNone(err)
+        self.assertEqual((units, rate, total), (3, Decimal("750.00"), Decimal("2250.00")))
+
+        # Override preserves historical unit rate while still validating duration & total precision
+        units_ov, rate_ov, total_ov, err_ov = avail_svc.compute_duration_and_pricing(
+            "hourly",
+            t_in,
+            t_in + timedelta(hours=4),
+            self.room_hyd_101,
+            unit_rate_override=Decimal("600"),
+        )
+        self.assertIsNone(err_ov)
+        self.assertEqual((units_ov, rate_ov, total_ov), (4, Decimal("600.00"), Decimal("2400.00")))
+
+        # Full-day override with whole-day validation and MAX_CURRENCY_AMOUNT enforcement
+        fd_units, fd_rate, fd_total, fd_err = avail_svc.compute_duration_and_pricing(
+            "full_day",
+            t_in,
+            t_in + timedelta(days=2),
+            self.room_hyd_101,
+            unit_rate_override=Decimal("4000.00"),
+        )
+        self.assertIsNone(fd_err)
+        self.assertEqual((fd_units, fd_rate, fd_total), (2, Decimal("4000.00"), Decimal("8000.00")))
+
+        _, _, _, min_err = avail_svc.compute_duration_and_pricing(
+            "hourly",
+            t_in,
+            t_in + timedelta(hours=1),
+            self.room_hyd_101,
+            unit_rate_override=Decimal("600.00"),
+        )
+        self.assertIsNotNone(min_err)
+
+        _, _, _, max_err = avail_svc.compute_duration_and_pricing(
+            "full_day",
+            t_in,
+            t_in + timedelta(days=2),
+            self.room_hyd_101,
+            unit_rate_override=Decimal("50000000.00"),
+        )
+        self.assertIsNotNone(max_err)
 
 
 if __name__ == "__main__":

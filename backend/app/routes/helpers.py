@@ -1,7 +1,10 @@
 import math
+import re
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
 from flask import request
+from sqlalchemy import func
 
 from app.auth.decorators import _error_response
 from app.extensions import db
@@ -10,6 +13,8 @@ from app.models import Branch
 INT32_MIN = -2_147_483_648
 INT32_MAX = 2_147_483_647
 MAX_CURRENCY_AMOUNT = Decimal("99999999.99")
+_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_DATETIME_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}")
 
 
 def json_error(error_code: str, message: str, status_code: int):
@@ -211,3 +216,144 @@ def resolve_authorized_branch(
     if not branch.is_active and not (allow_inactive_for_owner and user.role == "owner"):
         return None, json_error("branch_inactive", "Target branch is inactive.", 400)
     return branch, None
+
+
+def escape_like_pattern(value: str) -> str:
+    """Escape SQL LIKE wildcard characters ('\\', '%', '_') for literal substring search."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def parse_pagination_params(
+    *,
+    default_limit: int = 20,
+    max_limit: int = 100,
+) -> tuple[int | None, int | None, tuple | None]:
+    """Parse and validate optional 'page' and 'limit' query parameters."""
+    page, page_err = parse_int(
+        request.args.get("page"),
+        "page",
+        required=False,
+        minimum=1,
+    )
+    if page_err is not None:
+        return None, None, page_err
+    page = page if page is not None else 1
+
+    limit, limit_err = parse_int(
+        request.args.get("limit"),
+        "limit",
+        required=False,
+        minimum=1,
+        maximum=max_limit,
+    )
+    if limit_err is not None:
+        return None, None, limit_err
+    limit = limit if limit is not None else default_limit
+    return page, limit, None
+
+
+def paginate_select(stmt, page: int, limit: int) -> tuple[list, dict]:
+    """Execute a paginated SQLAlchemy select statement and return (items, pagination_meta)."""
+    count_stmt = db.select(func.count()).select_from(stmt.order_by(None).subquery())
+    total = int(db.session.execute(count_stmt).scalar_one() or 0)
+    total_pages = math.ceil(total / limit) if total > 0 else 0
+
+    paged_stmt = stmt.offset((page - 1) * limit).limit(limit)
+    items = db.session.execute(paged_stmt).scalars().all()
+    pagination = {
+        "page": page,
+        "limit": limit,
+        "total": total,
+        "total_pages": total_pages,
+        "has_next": page < total_pages,
+        "has_prev": page > 1 and total > 0,
+    }
+    return items, pagination
+
+
+def parse_date_bound(
+    raw_value: str | None,
+    field_name: str,
+    *,
+    is_end: bool,
+) -> tuple[datetime | None, bool, tuple | None]:
+    """Parse YYYY-MM-DD or timezone-aware ISO-8601 datetime into UTC boundary.
+
+    Returns (utc_datetime, is_exclusive_upper, error_response).
+    """
+    if raw_value is None or raw_value == "":
+        return None, False, None
+
+    text_val = raw_value.strip()
+    if _DATE_ONLY_RE.fullmatch(text_val):
+        try:
+            parsed_date = date.fromisoformat(text_val)
+        except ValueError:
+            return None, False, json_error(
+                "validation_error",
+                f"{field_name} must be a valid YYYY-MM-DD date or ISO-8601 datetime.",
+                400,
+            )
+        base_dt = datetime(
+            parsed_date.year,
+            parsed_date.month,
+            parsed_date.day,
+            0,
+            0,
+            0,
+            tzinfo=timezone.utc,
+        )
+        if is_end:
+            return base_dt + timedelta(days=1), True, None
+        return base_dt, False, None
+
+    if not _DATETIME_PREFIX_RE.match(text_val):
+        return None, False, json_error(
+            "validation_error",
+            f"{field_name} must be a valid YYYY-MM-DD date or ISO-8601 datetime.",
+            400,
+        )
+
+    try:
+        parsed_dt = datetime.fromisoformat(text_val)
+    except ValueError:
+        return None, False, json_error(
+            "validation_error",
+            f"{field_name} must be a valid YYYY-MM-DD date or ISO-8601 datetime.",
+            400,
+        )
+
+    if parsed_dt.tzinfo is None or parsed_dt.utcoffset() is None:
+        return None, False, json_error(
+            "validation_error",
+            f"{field_name} datetime must include a timezone offset (e.g. 'Z' or '+05:30').",
+            400,
+        )
+
+    return parsed_dt.astimezone(timezone.utc), False, None
+
+
+def parse_date_range(
+    raw_start: str | None,
+    raw_end: str | None,
+    start_field: str,
+    end_field: str,
+) -> tuple[datetime | None, datetime | None, bool, tuple | None]:
+    """Parse and validate a date/datetime filter range."""
+    start_dt, _, start_err = parse_date_bound(raw_start, start_field, is_end=False)
+    if start_err is not None:
+        return None, None, False, start_err
+
+    end_dt, end_exclusive, end_err = parse_date_bound(raw_end, end_field, is_end=True)
+    if end_err is not None:
+        return None, None, False, end_err
+
+    if start_dt is not None and end_dt is not None:
+        if (end_exclusive and start_dt >= end_dt) or (not end_exclusive and start_dt > end_dt):
+            return None, None, False, json_error(
+                "validation_error",
+                f"{start_field} must not be after {end_field}.",
+                400,
+            )
+
+    return start_dt, end_dt, end_exclusive, None

@@ -6,10 +6,22 @@ from sqlalchemy.orm import selectinload
 
 from app.auth.decorators import _error_response as json_error
 from app.extensions import db
-from app.models import BOOKING_TYPES, Booking, Branch, Room, RoomCategory
+from app.models import (
+    BOOKING_SOURCES,
+    BOOKING_TYPES,
+    Booking,
+    Branch,
+    Payment,
+    Room,
+    RoomCategory,
+)
 from app.models.base import utcnow
 
 MAX_CURRENCY_AMOUNT = Decimal("99999999.99")
+ZERO_MONEY = Decimal("0.00")
+CENT = Decimal("0.01")
+SUPPORTED_CURRENCY = "INR"
+SUCCESSFUL_PAYMENT_STATUSES = ("completed", "partially_refunded", "refunded")
 BLOCKING_BOOKING_STATUSES = ("confirmed", "checked_in")
 UNBOOKABLE_ROOM_STATUSES = ("cleaning", "maintenance", "out_of_service")
 
@@ -49,11 +61,74 @@ def validate_booking_type(value) -> tuple[str | None, tuple | None]:
     return value.strip(), None
 
 
+def validate_booking_source(value) -> tuple[str | None, tuple | None]:
+    """Validate booking_source against allowed values ('online', 'offline', 'walk_in')."""
+    if not isinstance(value, str) or value.strip() not in BOOKING_SOURCES:
+        return None, json_error(
+            "validation_error",
+            f"booking_source must be one of: {', '.join(BOOKING_SOURCES)}.",
+            400,
+        )
+    return value.strip(), None
+
+
+def to_money_decimal(value) -> Decimal:
+    """Convert a numeric column or scalar to a 2-decimal-place Decimal."""
+    if value is None:
+        return ZERO_MONEY
+    if isinstance(value, Decimal):
+        return value.quantize(CENT)
+    return Decimal(str(value)).quantize(CENT)
+
+
+def lock_booking_payments_for_update(booking_id: int) -> list[Payment]:
+    """Lock all Payment rows for a booking after locking the Booking row."""
+    return (
+        db.session.execute(
+            db.select(Payment)
+            .where(Payment.booking_id == booking_id)
+            .order_by(Payment.id.asc())
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        .scalars()
+        .all()
+    )
+
+
+def compute_booking_balance(
+    booking: Booking, payments: list[Payment]
+) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    """Return (booking_total, paid_amount, refunded_amount, outstanding_balance) in Decimal.
+
+    Only completed, partially_refunded, and refunded payments count as successful.
+    Net paid amount per successful payment is (amount - refunded_amount).
+    Pending and failed payments do not reduce the outstanding balance.
+    """
+    booking_total = to_money_decimal(booking.total_amount)
+    paid_amount = ZERO_MONEY
+    refunded_amount = ZERO_MONEY
+
+    for payment in payments:
+        if payment.status in SUCCESSFUL_PAYMENT_STATUSES:
+            p_amount = to_money_decimal(payment.amount)
+            p_refunded = to_money_decimal(payment.refunded_amount)
+            paid_amount = (paid_amount + (p_amount - p_refunded)).quantize(CENT)
+            refunded_amount = (refunded_amount + p_refunded).quantize(CENT)
+
+    outstanding_balance = (booking_total - paid_amount).quantize(CENT)
+    if outstanding_balance < ZERO_MONEY:
+        outstanding_balance = ZERO_MONEY
+    return booking_total, paid_amount, refunded_amount, outstanding_balance
+
+
 def compute_duration_and_pricing(
     booking_type: str,
     check_in_at: datetime,
     check_out_at: datetime,
     room: Room,
+    *,
+    unit_rate_override: Decimal | None = None,
 ) -> tuple[int | None, Decimal | None, Decimal | None, tuple | None]:
     """Validate check-in/out window, duration increments, and compute Decimal pricing."""
     if check_out_at <= check_in_at:
@@ -122,7 +197,10 @@ def compute_duration_and_pricing(
             )
         unit_rate = room.effective_full_day_rate
 
-    total_amount = (unit_rate * Decimal(duration_units)).quantize(Decimal("0.01"))
+    if unit_rate_override is not None:
+        unit_rate = to_money_decimal(unit_rate_override)
+
+    total_amount = (unit_rate * Decimal(duration_units)).quantize(CENT)
     if total_amount > MAX_CURRENCY_AMOUNT:
         return (
             None,

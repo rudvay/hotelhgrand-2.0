@@ -1,5 +1,4 @@
-import re
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from flask import Blueprint, current_app, jsonify, request
@@ -23,17 +22,23 @@ from app.models.base import utcnow
 from app.routes.helpers import (
     get_json_body,
     json_error,
+    parse_date_range,
     parse_int,
     parse_positive_decimal,
     resolve_authorized_branch,
 )
+from app.services.availability import (
+    CENT,
+    SUCCESSFUL_PAYMENT_STATUSES,
+    SUPPORTED_CURRENCY,
+    ZERO_MONEY,
+    compute_booking_balance as _compute_booking_balance,
+    lock_booking_payments_for_update as _lock_booking_payments_for_update,
+    to_money_decimal as _to_decimal,
+)
 
 payments_bp = Blueprint("payments", __name__, url_prefix="/api")
 
-ZERO_MONEY = Decimal("0.00")
-CENT = Decimal("0.01")
-SUPPORTED_CURRENCY = "INR"
-SUCCESSFUL_PAYMENT_STATUSES = ("completed", "partially_refunded", "refunded")
 REFUNDABLE_PAYMENT_STATUSES = ("completed", "partially_refunded")
 TERMINAL_PAYMENT_STATUSES = ("failed", "refunded")
 DISALLOWED_BOOKING_PAYMENT_STATUSES = ("cancelled", "no_show")
@@ -45,15 +50,6 @@ ALLOWED_PAYMENT_TRANSITIONS = {
     "failed": (),
     "refunded": (),
 }
-
-
-def _to_decimal(value) -> Decimal:
-    """Convert a numeric column or scalar to a 2-decimal-place Decimal."""
-    if value is None:
-        return ZERO_MONEY
-    if isinstance(value, Decimal):
-        return value.quantize(CENT)
-    return Decimal(str(value)).quantize(CENT)
 
 
 def _format_dt(dt: datetime | None) -> str | None:
@@ -130,47 +126,6 @@ def _lock_booking_for_update(booking_id: int) -> Booking | None:
     ).scalar_one_or_none()
 
 
-def _lock_booking_payments_for_update(booking_id: int) -> list[Payment]:
-    """Lock all Payment rows for a booking after locking the Booking row."""
-    return (
-        db.session.execute(
-            db.select(Payment)
-            .where(Payment.booking_id == booking_id)
-            .order_by(Payment.id.asc())
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-        .scalars()
-        .all()
-    )
-
-
-def _compute_booking_balance(
-    booking: Booking, payments: list[Payment]
-) -> tuple[Decimal, Decimal, Decimal, Decimal]:
-    """Return (booking_total, paid_amount, refunded_amount, outstanding_balance) in Decimal.
-
-    Only completed, partially_refunded, and refunded payments count as successful.
-    Net paid amount per successful payment is (amount - refunded_amount).
-    Pending and failed payments do not reduce the outstanding balance.
-    """
-    booking_total = _to_decimal(booking.total_amount)
-    paid_amount = ZERO_MONEY
-    refunded_amount = ZERO_MONEY
-
-    for payment in payments:
-        if payment.status in SUCCESSFUL_PAYMENT_STATUSES:
-            p_amount = _to_decimal(payment.amount)
-            p_refunded = _to_decimal(payment.refunded_amount)
-            paid_amount = (paid_amount + (p_amount - p_refunded)).quantize(CENT)
-            refunded_amount = (refunded_amount + p_refunded).quantize(CENT)
-
-    outstanding_balance = (booking_total - paid_amount).quantize(CENT)
-    if outstanding_balance < ZERO_MONEY:
-        outstanding_balance = ZERO_MONEY
-    return booking_total, paid_amount, refunded_amount, outstanding_balance
-
-
 def _validate_currency(raw_currency) -> tuple[str | None, tuple | None]:
     if raw_currency is None:
         return SUPPORTED_CURRENCY, None
@@ -239,10 +194,6 @@ def _transaction_reference_exists(ref: str, *, exclude_payment_id: int | None = 
     return db.session.execute(stmt.limit(1)).scalar_one_or_none() is not None
 
 
-_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_DATETIME_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}")
-
-
 def _database_error_response(operation: str):
     """Roll back the current session and return a safe 503 error response."""
     db.session.rollback()
@@ -252,68 +203,6 @@ def _database_error_response(operation: str):
         "A database error occurred while processing the payment request.",
         503,
     )
-
-
-def _parse_date_bound(
-    raw_value: str | None,
-    field_name: str,
-    *,
-    is_end: bool,
-) -> tuple[datetime | None, bool, tuple | None]:
-    """Parse YYYY-MM-DD or timezone-aware ISO-8601 datetime into UTC boundary.
-
-    Returns (utc_datetime, is_exclusive_upper, error_response).
-    """
-    if raw_value is None or raw_value == "":
-        return None, False, None
-
-    text_val = raw_value.strip()
-    if _DATE_ONLY_RE.fullmatch(text_val):
-        try:
-            parsed_date = date.fromisoformat(text_val)
-        except ValueError:
-            return None, False, json_error(
-                "validation_error",
-                f"{field_name} must be a valid YYYY-MM-DD date or ISO-8601 datetime.",
-                400,
-            )
-        base_dt = datetime(
-            parsed_date.year,
-            parsed_date.month,
-            parsed_date.day,
-            0,
-            0,
-            0,
-            tzinfo=timezone.utc,
-        )
-        if is_end:
-            return base_dt + timedelta(days=1), True, None
-        return base_dt, False, None
-
-    if not _DATETIME_PREFIX_RE.match(text_val):
-        return None, False, json_error(
-            "validation_error",
-            f"{field_name} must be a valid YYYY-MM-DD date or ISO-8601 datetime.",
-            400,
-        )
-
-    try:
-        parsed_dt = datetime.fromisoformat(text_val)
-    except ValueError:
-        return None, False, json_error(
-            "validation_error",
-            f"{field_name} must be a valid YYYY-MM-DD date or ISO-8601 datetime.",
-            400,
-        )
-
-    if parsed_dt.tzinfo is None or parsed_dt.utcoffset() is None:
-        return None, False, json_error(
-            "validation_error",
-            f"{field_name} datetime must include a timezone offset (e.g. 'Z' or '+05:30').",
-            400,
-        )
-
-    return parsed_dt.astimezone(timezone.utc), False, None
 
 
 @payments_bp.route("/payments", methods=["POST"])
@@ -568,21 +457,14 @@ def payment_summary():
 
     raw_start = request.args.get("start_date")
     raw_end = request.args.get("end_date")
-    start_dt, _, start_err = _parse_date_bound(raw_start, "start_date", is_end=False)
-    if start_err is not None:
-        return start_err
-
-    end_dt, end_exclusive, end_err = _parse_date_bound(raw_end, "end_date", is_end=True)
-    if end_err is not None:
-        return end_err
-
-    if start_dt is not None and end_dt is not None:
-        if (end_exclusive and start_dt >= end_dt) or (not end_exclusive and start_dt > end_dt):
-            return json_error(
-                "validation_error",
-                "start_date must not be after end_date.",
-                400,
-            )
+    start_dt, end_dt, end_exclusive, range_err = parse_date_range(
+        raw_start,
+        raw_end,
+        "start_date",
+        "end_date",
+    )
+    if range_err is not None:
+        return range_err
 
     stmt = db.select(Payment)
     scoped_branch_id = None

@@ -1,7 +1,8 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from flask import Blueprint, current_app, jsonify, request
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import selectinload
 
@@ -20,18 +21,29 @@ from app.models import (
 )
 from app.models.base import utcnow
 from app.routes.helpers import (
+    INT32_MAX,
+    escape_like_pattern,
     get_json_body,
     json_error,
+    paginate_select,
+    parse_date_range,
     parse_int,
+    parse_pagination_params,
     resolve_authorized_branch,
 )
 from app.services.availability import (
     BLOCKING_BOOKING_STATUSES,
+    SUPPORTED_CURRENCY,
+    compute_booking_balance,
     compute_duration_and_pricing,
+    has_overlapping_blocking_booking,
     is_room_available,
+    lock_booking_payments_for_update,
     lock_room_and_booking,
     lock_room_for_update,
     parse_utc_datetime,
+    to_money_decimal,
+    validate_booking_source,
     validate_booking_type,
     validate_room_and_category_bookable,
 )
@@ -69,6 +81,7 @@ def serialize_booking(booking: Booking) -> dict:
         "room_id": booking.room_id,
         "user_id": booking.user_id,
         "booking_type": booking.booking_type,
+        "booking_source": booking.booking_source,
         "status": booking.status,
         "check_in_at": _format_dt(booking.check_in_at),
         "check_out_at": _format_dt(booking.check_out_at),
@@ -216,6 +229,20 @@ def create_booking():
     if type_err is not None:
         return type_err
 
+    if "booking_source" in payload and payload.get("booking_source") is not None:
+        booking_source, src_err = validate_booking_source(payload.get("booking_source"))
+        if src_err is not None:
+            return src_err
+    else:
+        booking_source = "online"
+
+    if current_user.role == "customer" and booking_source != "online":
+        return json_error(
+            "forbidden",
+            "Customers can only create online bookings.",
+            403,
+        )
+
     check_in_at, ci_err = parse_utc_datetime(payload.get("check_in_at"), "check_in_at")
     if ci_err is not None:
         return ci_err
@@ -299,6 +326,7 @@ def create_booking():
             room_id=room.id,
             user_id=target_customer_id,
             booking_type=booking_type,
+            booking_source=booking_source,
             status="pending",
             check_in_at=check_in_at,
             check_out_at=check_out_at,
@@ -340,13 +368,40 @@ def create_booking():
     )
 
 
+MAX_BOOKING_SEARCH_LENGTH = 120
+
+
+def _apply_date_range_filter(
+    stmt,
+    column,
+    raw_from: str | None,
+    raw_to: str | None,
+    from_field: str,
+    to_field: str,
+):
+    """Apply validated UTC date/datetime lower and upper bounds to a query column."""
+    start_dt, end_dt, end_exclusive, range_err = parse_date_range(
+        raw_from,
+        raw_to,
+        from_field,
+        to_field,
+    )
+    if range_err is not None:
+        return None, range_err
+    if start_dt is not None:
+        stmt = stmt.where(column >= start_dt)
+    if end_dt is not None:
+        stmt = stmt.where(column < end_dt if end_exclusive else column <= end_dt)
+    return stmt, None
+
+
 def _query_bookings_for_user(
     current_user: User,
     *,
     allowed_statuses: tuple[str, ...] = BOOKING_STATUSES,
     enforce_statuses: tuple[str, ...] | None = None,
 ):
-    """Shared list/history query builder enforcing role and branch authorization."""
+    """Shared list/history query builder enforcing role, branch isolation, filters, and pagination."""
     stmt = (
         db.select(Booking)
         .options(
@@ -368,7 +423,7 @@ def _query_bookings_for_user(
             allow_inactive_for_owner=True,
         )
         if b_err is not None:
-            return None, b_err
+            return None, None, b_err
         if branch is not None:
             stmt = stmt.where(Booking.branch_id == branch.id)
     elif current_user.role == "branch_manager":
@@ -379,21 +434,21 @@ def _query_bookings_for_user(
             allow_inactive_for_owner=False,
         )
         if b_err is not None:
-            return None, b_err
+            return None, None, b_err
         stmt = stmt.where(Booking.branch_id == branch.id)
     elif current_user.role == "customer":
         stmt = stmt.where(Booking.user_id == current_user.id)
         if raw_branch_id is not None and raw_branch_id != "":
             branch_id, b_err = parse_int(raw_branch_id, "branch_id", required=True, minimum=1)
             if b_err is not None:
-                return None, b_err
+                return None, None, b_err
             stmt = stmt.where(Booking.branch_id == branch_id)
     else:
-        return None, json_error("forbidden", "You do not have permission to view bookings.", 403)
+        return None, None, json_error("forbidden", "You do not have permission to view bookings.", 403)
 
     room_id, room_err = parse_int(request.args.get("room_id"), "room_id", required=False, minimum=1)
     if room_err is not None:
-        return None, room_err
+        return None, None, room_err
     if room_id is not None:
         stmt = stmt.where(Booking.room_id == room_id)
 
@@ -401,31 +456,121 @@ def _query_bookings_for_user(
     if raw_user_id is not None and raw_user_id != "":
         filter_user_id, uid_err = parse_int(raw_user_id, "user_id", required=True, minimum=1)
         if uid_err is not None:
-            return None, uid_err
+            return None, None, uid_err
         if current_user.role == "customer" and filter_user_id != current_user.id:
-            return None, json_error(
-                "forbidden",
-                "Customers can only view their own bookings.",
-                403,
+            return (
+                None,
+                None,
+                json_error("forbidden", "Customers can only view their own bookings.", 403),
             )
         stmt = stmt.where(Booking.user_id == filter_user_id)
+
+    booking_id, bkid_err = parse_int(
+        request.args.get("booking_id"),
+        "booking_id",
+        required=False,
+        minimum=1,
+    )
+    if bkid_err is not None:
+        return None, None, bkid_err
+    if booking_id is not None:
+        stmt = stmt.where(Booking.id == booking_id)
+
+    raw_ref = request.args.get("booking_reference")
+    if raw_ref is not None and raw_ref.strip() != "":
+        cleaned_ref = raw_ref.strip()
+        if len(cleaned_ref) > 32:
+            return (
+                None,
+                None,
+                json_error(
+                    "validation_error",
+                    "booking_reference must not exceed 32 characters.",
+                    400,
+                ),
+            )
+        stmt = stmt.where(
+            Booking.booking_reference.ilike(
+                f"%{escape_like_pattern(cleaned_ref)}%", escape="\\"
+            )
+        )
 
     raw_status = request.args.get("status")
     if raw_status is not None and raw_status != "":
         status_filter, status_err = _validate_booking_status(raw_status, allowed=allowed_statuses)
         if status_err is not None:
-            return None, status_err
+            return None, None, status_err
         stmt = stmt.where(Booking.status == status_filter)
 
     raw_type = request.args.get("booking_type")
     if raw_type is not None and raw_type != "":
         type_filter, type_err = validate_booking_type(raw_type)
         if type_err is not None:
-            return None, type_err
+            return None, None, type_err
         stmt = stmt.where(Booking.booking_type == type_filter)
 
-    bookings = db.session.execute(stmt).scalars().all()
-    return bookings, None
+    raw_source = request.args.get("booking_source")
+    if raw_source is not None and raw_source != "":
+        source_filter, src_err = validate_booking_source(raw_source)
+        if src_err is not None:
+            return None, None, src_err
+        stmt = stmt.where(Booking.booking_source == source_filter)
+
+    raw_q = request.args.get("q")
+    if raw_q is not None and raw_q.strip() != "":
+        search_term = raw_q.strip()
+        if len(search_term) > MAX_BOOKING_SEARCH_LENGTH:
+            return (
+                None,
+                None,
+                json_error(
+                    "validation_error",
+                    f"q must not exceed {MAX_BOOKING_SEARCH_LENGTH} characters.",
+                    400,
+                ),
+            )
+        pattern = f"%{escape_like_pattern(search_term)}%"
+        stmt = stmt.join(User, Booking.user_id == User.id)
+        search_clauses = [
+            Booking.booking_reference.ilike(pattern, escape="\\"),
+            User.full_name.ilike(pattern, escape="\\"),
+            User.email.ilike(pattern, escape="\\"),
+            User.phone.ilike(pattern, escape="\\"),
+        ]
+        if search_term.isdigit():
+            numeric_id = int(search_term)
+            if 1 <= numeric_id <= INT32_MAX:
+                search_clauses.append(Booking.id == numeric_id)
+        stmt = stmt.where(or_(*search_clauses))
+
+    stmt, ci_range_err = _apply_date_range_filter(
+        stmt,
+        Booking.check_in_at,
+        request.args.get("check_in_from"),
+        request.args.get("check_in_to"),
+        "check_in_from",
+        "check_in_to",
+    )
+    if ci_range_err is not None:
+        return None, None, ci_range_err
+
+    stmt, co_range_err = _apply_date_range_filter(
+        stmt,
+        Booking.check_out_at,
+        request.args.get("check_out_from"),
+        request.args.get("check_out_to"),
+        "check_out_from",
+        "check_out_to",
+    )
+    if co_range_err is not None:
+        return None, None, co_range_err
+
+    page, limit, page_err = parse_pagination_params(default_limit=50, max_limit=100)
+    if page_err is not None:
+        return None, None, page_err
+
+    bookings, pagination = paginate_select(stmt, page, limit)
+    return bookings, pagination, None
 
 
 @bookings_bp.route("", methods=["GET"])
@@ -433,10 +578,18 @@ def _query_bookings_for_user(
 def list_bookings():
     """List bookings scoped by caller role and optional filters."""
     current_user = get_current_user()
-    bookings, err = _query_bookings_for_user(current_user)
+    bookings, pagination, err = _query_bookings_for_user(current_user)
     if err is not None:
         return err
-    return jsonify({"bookings": [serialize_booking(b) for b in bookings]}), 200
+    return (
+        jsonify(
+            {
+                "bookings": [serialize_booking(b) for b in bookings],
+                "pagination": pagination,
+            }
+        ),
+        200,
+    )
 
 
 @bookings_bp.route("/history", methods=["GET"])
@@ -444,14 +597,22 @@ def list_bookings():
 def list_booking_history():
     """List terminal booking history (checked_out, cancelled, no_show) scoped by role."""
     current_user = get_current_user()
-    bookings, err = _query_bookings_for_user(
+    bookings, pagination, err = _query_bookings_for_user(
         current_user,
         allowed_statuses=HISTORY_BOOKING_STATUSES,
         enforce_statuses=HISTORY_BOOKING_STATUSES,
     )
     if err is not None:
         return err
-    return jsonify({"bookings": [serialize_booking(b) for b in bookings]}), 200
+    return (
+        jsonify(
+            {
+                "bookings": [serialize_booking(b) for b in bookings],
+                "pagination": pagination,
+            }
+        ),
+        200,
+    )
 
 
 @bookings_bp.route("/<int:booking_id>", methods=["GET"])
@@ -549,6 +710,14 @@ def update_booking(booking_id: int):
             return json_error(
                 "invalid_update",
                 "Use the dedicated lifecycle endpoints to change booking status.",
+                400,
+            )
+
+        if "booking_source" in payload and payload.get("booking_source") != booking.booking_source:
+            db.session.rollback()
+            return json_error(
+                "invalid_update",
+                "Cannot change booking_source on an existing booking.",
                 400,
             )
 
@@ -830,7 +999,7 @@ def check_in_booking(booking_id: int):
 @bookings_bp.route("/<int:booking_id>/check-out", methods=["PATCH"])
 @roles_required("owner", "branch_manager")
 def check_out_booking(booking_id: int):
-    """Check out a checked_in booking and synchronize room status to available."""
+    """Check out a checked_in booking and transition its room status to cleaning."""
     current_user = get_current_user()
     initial_booking = db.session.get(Booking, booking_id)
     if initial_booking is None:
@@ -860,7 +1029,7 @@ def check_out_booking(booking_id: int):
         booking.status = "checked_out"
         booking.actual_check_out_at = utcnow()
         if room is not None:
-            room.status = "available"
+            room.status = "cleaning"
 
         db.session.commit()
     except IntegrityError:
@@ -875,6 +1044,218 @@ def check_out_booking(booking_id: int):
             {
                 "message": "Guest checked out successfully.",
                 "booking": serialize_booking(refreshed),
+            }
+        ),
+        200,
+    )
+
+
+def _parse_extend_request(payload: dict):
+    """Validate and extract either an explicit new checkout datetime or extension duration."""
+    has_check_out = "check_out_at" in payload and payload.get("check_out_at") is not None
+    has_new_check_out = "new_check_out_at" in payload and payload.get("new_check_out_at") is not None
+    has_extend_hours = "extend_hours" in payload and payload.get("extend_hours") is not None
+    has_extend_days = "extend_days" in payload and payload.get("extend_days") is not None
+
+    has_dt = has_check_out or has_new_check_out
+    has_duration = has_extend_hours or has_extend_days
+
+    if has_dt and has_duration:
+        return None, None, json_error(
+            "validation_error",
+            "Provide either a new checkout datetime or an extension duration, not both.",
+            400,
+        )
+    if not has_dt and not has_duration:
+        return None, None, json_error(
+            "validation_error",
+            "A new check_out_at (or new_check_out_at), extend_hours, or extend_days is required.",
+            400,
+        )
+
+    if has_dt:
+        parsed_dt = None
+        if has_check_out:
+            parsed_dt, ci_err = parse_utc_datetime(payload.get("check_out_at"), "check_out_at")
+            if ci_err is not None:
+                return None, None, ci_err
+        if has_new_check_out:
+            parsed_new_dt, nco_err = parse_utc_datetime(
+                payload.get("new_check_out_at"), "new_check_out_at"
+            )
+            if nco_err is not None:
+                return None, None, nco_err
+            if parsed_dt is not None and parsed_new_dt != parsed_dt:
+                return None, None, json_error(
+                    "validation_error",
+                    "Conflicting check_out_at and new_check_out_at values provided.",
+                    400,
+                )
+            parsed_dt = parsed_new_dt
+        return ("datetime", parsed_dt), None, None
+
+    if has_extend_hours and has_extend_days:
+        return None, None, json_error(
+            "validation_error",
+            "Provide either extend_hours or extend_days, not both.",
+            400,
+        )
+
+    if has_extend_hours:
+        hours, h_err = parse_int(payload.get("extend_hours"), "extend_hours", required=True, minimum=1)
+        if h_err is not None:
+            return None, None, h_err
+        return None, ("hours", hours), None
+
+    days, d_err = parse_int(payload.get("extend_days"), "extend_days", required=True, minimum=1)
+    if d_err is not None:
+        return None, None, d_err
+    return None, ("days", days), None
+
+
+@bookings_bp.route("/<int:booking_id>/extend", methods=["PATCH"])
+@roles_required("owner", "branch_manager")
+def extend_booking(booking_id: int):
+    """Extend a checked-in booking with Room -> Booking -> Payment locking and balance recalculation."""
+    current_user = get_current_user()
+    initial_booking = db.session.get(Booking, booking_id)
+    if initial_booking is None:
+        return json_error("not_found", "Booking was not found.", 404)
+
+    if not authorize_branch_access(initial_booking.branch_id, current_user):
+        return json_error("forbidden", "You do not have access to this branch.", 403)
+
+    payload, body_err = get_json_body()
+    if body_err is not None:
+        return body_err
+
+    dt_spec, duration_spec, req_err = _parse_extend_request(payload)
+    if req_err is not None:
+        return req_err
+
+    try:
+        # Strict lock ordering: Room -> Booking -> Payment
+        room, booking = lock_room_and_booking(booking_id, initial_booking.room_id)
+        if booking is None:
+            db.session.rollback()
+            return json_error("not_found", "Booking was not found.", 404)
+
+        if not authorize_branch_access(booking.branch_id, current_user):
+            db.session.rollback()
+            return json_error("forbidden", "You do not have access to this branch.", 403)
+
+        if booking.status != "checked_in":
+            db.session.rollback()
+            return json_error(
+                "invalid_transition",
+                f"Only checked_in bookings can be extended (current status: {booking.status!r}).",
+                409,
+            )
+
+        bookable_err = validate_room_and_category_bookable(room)
+        if bookable_err is not None:
+            db.session.rollback()
+            return bookable_err
+
+        current_check_in = booking.check_in_at
+        if current_check_in.tzinfo is None:
+            current_check_in = current_check_in.replace(tzinfo=timezone.utc)
+        current_check_out = booking.check_out_at
+        if current_check_out.tzinfo is None:
+            current_check_out = current_check_out.replace(tzinfo=timezone.utc)
+
+        if dt_spec is not None:
+            target_check_out = dt_spec[1]
+        else:
+            unit_kind, ext_units = duration_spec
+            if unit_kind == "hours" and booking.booking_type != "hourly":
+                db.session.rollback()
+                return json_error(
+                    "validation_error",
+                    "extend_hours can only be used for hourly bookings.",
+                    400,
+                )
+            if unit_kind == "days" and booking.booking_type != "full_day":
+                db.session.rollback()
+                return json_error(
+                    "validation_error",
+                    "extend_days can only be used for full_day bookings.",
+                    400,
+                )
+            delta = timedelta(hours=ext_units) if unit_kind == "hours" else timedelta(days=ext_units)
+            target_check_out = current_check_out + delta
+
+        if target_check_out <= current_check_out:
+            db.session.rollback()
+            return json_error(
+                "validation_error",
+                "New check_out_at must be strictly after the booking's current check_out_at.",
+                400,
+            )
+
+        original_unit_rate = to_money_decimal(booking.unit_rate)
+        duration_units, _, total_amount, pricing_err = compute_duration_and_pricing(
+            booking.booking_type,
+            current_check_in,
+            target_check_out,
+            room,
+            unit_rate_override=original_unit_rate,
+        )
+        if pricing_err is not None:
+            db.session.rollback()
+            return pricing_err
+
+        if has_overlapping_blocking_booking(
+            room.id,
+            current_check_in,
+            target_check_out,
+            exclude_booking_id=booking.id,
+            lock_rows=True,
+        ):
+            db.session.rollback()
+            return json_error(
+                "booking_conflict",
+                "Room is not available for the requested stay extension.",
+                409,
+            )
+
+        existing_payments = lock_booking_payments_for_update(booking.id)
+
+        booking.check_in_at = current_check_in
+        booking.check_out_at = target_check_out
+        booking.duration_units = duration_units
+        booking.total_amount = total_amount
+
+        booking_total, paid_amount, refunded_amount, outstanding_balance = compute_booking_balance(
+            booking, existing_payments
+        )
+
+        db.session.commit()
+    except ValueError as exc:
+        db.session.rollback()
+        return json_error("validation_error", str(exc), 400)
+    except IntegrityError:
+        db.session.rollback()
+        return json_error("booking_conflict", "Could not extend booking due to a conflict.", 409)
+    except SQLAlchemyError:
+        return _database_error_response("extend_booking")
+
+    refreshed, _ = _load_authorized_booking(booking.id, current_user)
+    return (
+        jsonify(
+            {
+                "message": "Booking stay extended successfully.",
+                "booking": serialize_booking(refreshed),
+                "financial_summary": {
+                    "booking_id": booking.id,
+                    "booking_reference": booking.booking_reference,
+                    "booking_status": booking.status,
+                    "currency": SUPPORTED_CURRENCY,
+                    "booking_total": float(booking_total),
+                    "paid_amount": float(paid_amount),
+                    "refunded_amount": float(refunded_amount),
+                    "outstanding_balance": float(outstanding_balance),
+                },
             }
         ),
         200,

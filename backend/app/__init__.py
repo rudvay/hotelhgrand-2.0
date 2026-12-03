@@ -63,6 +63,7 @@ def create_app(test_config: dict | None = None):
     from app.routes import (
         auth_bp,
         bookings_bp,
+        customers_bp,
         payments_bp,
         public_bp,
         room_categories_bp,
@@ -74,6 +75,7 @@ def create_app(test_config: dict | None = None):
     app.register_blueprint(room_categories_bp)
     app.register_blueprint(rooms_bp)
     app.register_blueprint(bookings_bp)
+    app.register_blueprint(customers_bp)
     app.register_blueprint(payments_bp)
     app.register_blueprint(public_bp)
     register_cli_commands(app)
