@@ -464,6 +464,12 @@ select {
   color: var(--color-danger);
 }
 
+.badge-neutral {
+  background-color: var(--color-surface-muted);
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-border);
+}
+
 /* Form Controls */
 .field-group {
   display: flex;
@@ -493,6 +499,12 @@ select {
 .input:hover,
 .select:hover {
   border-color: var(--color-navy);
+}
+
+.input:focus-visible,
+.select:focus-visible {
+  border-color: var(--color-navy);
+  box-shadow: 0 0 0 3px var(--color-gold-soft);
 }
 
 /* Hero Section */
@@ -1702,6 +1714,599 @@ select {
   accent-color: var(--color-navy);
 }
 
+/* Day 10 Phase 5B: Operations Dashboard Layout, KPIs, Room Status, Tables & Pagination */
+.page-header {
+  margin-bottom: var(--space-5);
+}
+
+.page-header-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.page-subtitle {
+  margin-top: var(--space-2);
+  max-width: 66ch;
+  color: var(--color-text-secondary);
+}
+
+.ops-dashboard-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.ops-section-card {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.ops-section-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.ops-section-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* KPI Grid & Cards */
+.ops-kpi-grid {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: 1fr;
+}
+
+@media (min-width: 640px) {
+  .ops-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1024px) {
+  .ops-kpi-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .ops-kpi-grid-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.ops-kpi-card {
+  position: relative;
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast), transform var(--transition-fast);
+}
+
+.ops-kpi-card:hover {
+  border-color: var(--color-border-strong);
+  box-shadow: var(--shadow-md);
+}
+
+.ops-kpi-card-navy {
+  border-top: 3px solid var(--color-navy);
+}
+
+.ops-kpi-card-gold {
+  border-top: 3px solid var(--color-gold);
+}
+
+.ops-kpi-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.ops-kpi-label {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.ops-kpi-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background-color: var(--color-surface-muted);
+  color: var(--color-navy);
+}
+
+[data-theme="dark"] .ops-kpi-icon {
+  color: var(--color-gold);
+}
+
+.ops-kpi-value {
+  font-family: var(--font-display);
+  font-size: clamp(1.5rem, 2.2vw, 2rem);
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.ops-kpi-footer {
+  margin-top: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.ops-kpi-meta {
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+}
+
+.ops-trend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.ops-trend-positive {
+  background-color: var(--color-success-soft);
+  color: var(--color-success);
+}
+
+.ops-trend-warning {
+  background-color: var(--color-warning-soft);
+  color: #9e6514;
+}
+
+[data-theme="dark"] .ops-trend-warning {
+  color: var(--color-warning);
+}
+
+.ops-trend-neutral {
+  background-color: var(--color-gold-soft);
+  color: var(--color-gold-text);
+}
+
+/* Operational Room Status Strip (distinct from booking time-slot availability) */
+.ops-status-grid {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: 1fr;
+}
+
+@media (min-width: 520px) {
+  .ops-status-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1024px) {
+  .ops-status-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+
+.ops-status-tile {
+  background-color: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-left-width: 4px;
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ops-status-tile-available {
+  border-left-color: var(--color-success);
+}
+
+.ops-status-tile-occupied {
+  border-left-color: var(--color-navy);
+}
+
+.ops-status-tile-cleaning {
+  border-left-color: var(--color-gold);
+}
+
+.ops-status-tile-maintenance {
+  border-left-color: var(--color-warning);
+}
+
+.ops-status-tile-out-of-service {
+  border-left-color: var(--color-danger);
+}
+
+.ops-status-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.ops-status-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.ops-status-dot-available {
+  background-color: var(--color-success);
+}
+
+.ops-status-dot-occupied {
+  background-color: var(--color-navy);
+}
+
+[data-theme="dark"] .ops-status-tile-occupied {
+  border-left-color: #60a5fa;
+}
+
+[data-theme="dark"] .ops-status-dot-occupied {
+  background-color: #60a5fa;
+}
+
+.ops-status-dot-cleaning {
+  background-color: var(--color-gold);
+}
+
+.ops-status-dot-maintenance {
+  background-color: var(--color-warning);
+}
+
+.ops-status-dot-out-of-service {
+  background-color: var(--color-danger);
+}
+
+.ops-status-count {
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+  font-weight: 800;
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.ops-status-note {
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+}
+
+/* Dashboard Filter Toolbar */
+.ops-filter-bar {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: 1fr;
+  padding: var(--space-4);
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+@media (min-width: 640px) {
+  .ops-filter-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1024px) {
+  .ops-filter-bar {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-items: end;
+  }
+  .ops-filter-span-2 {
+    grid-column: span 2;
+  }
+}
+
+.ops-filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+/* Booking & Branch Comparison Tables */
+.ops-table-card {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+
+.ops-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.ops-table {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 880px;
+  text-align: left;
+  font-size: 0.875rem;
+}
+
+.ops-table-compact {
+  min-width: 680px;
+}
+
+.ops-table thead th {
+  background-color: var(--color-surface-muted);
+  color: var(--color-text-secondary);
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--color-border);
+  white-space: nowrap;
+}
+
+.ops-table tbody th,
+.ops-table tbody td {
+  padding: 14px 16px;
+  vertical-align: top;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text);
+}
+
+.ops-table tbody th {
+  text-align: left;
+  font-weight: 400;
+}
+
+.ops-table tbody tr:last-child th,
+.ops-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.ops-table tbody tr {
+  transition: background-color var(--transition-fast);
+}
+
+.ops-table tbody tr:hover {
+  background-color: color-mix(in srgb, var(--color-gold) 7%, var(--color-surface));
+}
+
+[data-theme="dark"] .ops-table tbody tr:hover {
+  background-color: color-mix(in srgb, var(--color-gold) 10%, var(--color-surface));
+}
+
+.ops-cell-num,
+.ops-table th.ops-cell-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ops-cell-primary {
+  font-weight: 700;
+  color: var(--color-text);
+}
+
+.ops-cell-secondary {
+  margin-top: 2px;
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+}
+
+.ops-cell-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.8125rem;
+  letter-spacing: 0.01em;
+}
+
+.ops-inline-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.badge-source-online {
+  background-color: var(--color-success-soft);
+  color: var(--color-success);
+}
+
+.badge-source-offline {
+  background-color: var(--color-surface-muted);
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-border);
+}
+
+.badge-source-walk-in {
+  background-color: var(--color-gold-soft);
+  color: var(--color-gold-text);
+}
+
+.badge-type-hourly {
+  background-color: color-mix(in srgb, var(--color-navy) 10%, transparent);
+  color: var(--color-navy);
+}
+
+[data-theme="dark"] .badge-type-hourly {
+  background-color: rgba(56, 139, 253, 0.18);
+  color: #93c5fd;
+}
+
+.badge-type-full-day {
+  background-color: var(--color-surface-muted);
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-border);
+}
+
+/* Mobile Responsive Table Card Fallback */
+.ops-desktop-table-only {
+  display: none;
+}
+
+.ops-mobile-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+@media (min-width: 768px) {
+  .ops-desktop-table-only {
+    display: block;
+  }
+  .ops-mobile-list {
+    display: none;
+  }
+}
+
+.ops-mobile-row-card {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  box-shadow: var(--shadow-sm);
+}
+
+.ops-mobile-row-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.ops-mobile-meta-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-2);
+  font-size: 0.8125rem;
+}
+
+@media (min-width: 420px) {
+  .ops-mobile-meta-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Pagination Bar */
+.ops-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--color-border);
+  background-color: var(--color-surface);
+}
+
+.ops-pagination-meta {
+  font-size: 0.875rem;
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ops-pagination-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.ops-page-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 38px;
+  min-height: 38px;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-strong);
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.ops-page-btn:hover:not(:disabled) {
+  background-color: var(--color-surface-muted);
+  border-color: var(--color-navy);
+}
+
+.ops-page-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ops-page-btn-active {
+  background-color: var(--color-navy);
+  border-color: var(--color-navy);
+  color: #ffffff;
+}
+
+.ops-page-btn-active:hover:not(:disabled) {
+  background-color: var(--color-navy-hover);
+  border-color: var(--color-navy-hover);
+}
+
+[data-theme="dark"] .ops-page-btn-active {
+  background-color: var(--color-gold);
+  border-color: var(--color-gold);
+  color: #0d1f37;
+}
+
+[data-theme="dark"] .ops-page-btn-active:hover:not(:disabled) {
+  background-color: var(--color-gold-strong);
+  border-color: var(--color-gold-strong);
+}
+
+/* Dashboard State Containers */
+.ops-state-slot {
+  padding: var(--space-2) 0;
+}
+
+.ops-state-slot .state-panel {
+  padding: var(--space-5) var(--space-4);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -1709,5 +2314,50 @@ select {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* Printable Authoritative Booking Payment Summary / Receipt */
+@media print {
+  .site-header,
+  .site-footer,
+  .ops-no-print {
+    display: none !important;
+  }
+
+  .app-shell:has(.ops-printable-receipt) .app-main > .section > .container > .page-header,
+  .app-shell:has(.ops-printable-receipt)
+    .ops-dashboard-stack
+    > *:not(:has(.ops-printable-receipt)) {
+    display: none !important;
+  }
+
+  .ops-section-card:has(.ops-printable-receipt) {
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  .ops-receipt-modal-backdrop {
+    position: static !important;
+    inset: auto !important;
+    padding: 0 !important;
+    background: transparent !important;
+    backdrop-filter: none !important;
+  }
+
+  .ops-printable-receipt {
+    max-width: 100% !important;
+    width: 100% !important;
+    box-shadow: none !important;
+    border: 1px solid #cbd5e1 !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  .ops-printable-receipt * {
+    color: #0f172a !important;
+    background-color: transparent !important;
   }
 }

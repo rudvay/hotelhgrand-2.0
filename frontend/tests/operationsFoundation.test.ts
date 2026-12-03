@@ -244,6 +244,30 @@ test("operationsApi calls verified backend endpoints with auth headers, filters,
         { status: 200, headers: { "Content-Type": "application/json" } }
       );
     }
+    if (url.endsWith("/bookings/403/check-in") || url.endsWith("/bookings/403/check-out")) {
+      return new Response(
+        JSON.stringify({ error: "forbidden", message: "You do not have access to this branch." }),
+        { status: 403, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    if (url.endsWith("/bookings/409/check-in")) {
+      return new Response(
+        JSON.stringify({
+          error: "room_unavailable",
+          message: "Room cannot be checked in while status is 'cleaning'.",
+        }),
+        { status: 409, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    if (url.endsWith("/bookings/409/check-out")) {
+      return new Response(
+        JSON.stringify({
+          error: "invalid_transition",
+          message: "Cannot check out booking in status 'confirmed'.",
+        }),
+        { status: 409, headers: { "Content-Type": "application/json" } }
+      );
+    }
     if (url.includes("/bookings/25") || (url.endsWith("/bookings") && method === "POST")) {
       return new Response(
         JSON.stringify({ message: "ok", booking: SAMPLE_BOOKING }),
@@ -399,6 +423,26 @@ test("operationsApi calls verified backend endpoints with auth headers, filters,
     await assert.rejects(
       () => updatePaymentStatus(999, { status: "completed" }),
       (err: unknown) => err instanceof ApiError && err.status === 403 && err.code === "forbidden"
+    );
+
+    // Check-in and check-out propagate 403 and 409 errors cleanly
+    await assert.rejects(
+      () => checkInBooking(403),
+      (err: unknown) => err instanceof ApiError && err.status === 403 && err.code === "forbidden"
+    );
+    await assert.rejects(
+      () => checkInBooking(409),
+      (err: unknown) =>
+        err instanceof ApiError && err.status === 409 && err.code === "room_unavailable"
+    );
+    await assert.rejects(
+      () => checkOutBooking(403),
+      (err: unknown) => err instanceof ApiError && err.status === 403 && err.code === "forbidden"
+    );
+    await assert.rejects(
+      () => checkOutBooking(409),
+      (err: unknown) =>
+        err instanceof ApiError && err.status === 409 && err.code === "invalid_transition"
     );
   } finally {
     clearStoredTokens();

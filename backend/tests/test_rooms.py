@@ -765,6 +765,126 @@ class TestRoomsAPI(unittest.TestCase):
                 f"Expected 400 for {bad_payload}",
             )
 
+    def test_room_status_patch_cleaning_notes_auth_and_conflict_edge_cases(self):
+        created = self.client.post(
+            "/api/rooms",
+            headers=self._auth(self.hyd_token),
+            json={
+                "category_id": self.cat_hyd.id,
+                "room_number": "601",
+                "floor": 6,
+                "status": "cleaning",
+                "notes": "Post-checkout turnover",
+            },
+        )
+        self.assertEqual(created.status_code, 201)
+        room_id = created.get_json()["room"]["id"]
+
+        # Unauthenticated PATCH returns 401
+        self.assertEqual(
+            self.client.patch(
+                f"/api/rooms/{room_id}/status",
+                json={"status": "available"},
+            ).status_code,
+            401,
+        )
+
+        # Invalid non-string notes return 400
+        for bad_notes in (123, ["note"], {"text": "note"}):
+            self.assertEqual(
+                self.client.patch(
+                    f"/api/rooms/{room_id}/status",
+                    headers=self._auth(self.hyd_token),
+                    json={"status": "available", "notes": bad_notes},
+                ).status_code,
+                400,
+            )
+
+        # Create an upcoming confirmed booking on the room while it is still cleaning
+        future_start = datetime.now(timezone.utc) + timedelta(hours=3)
+        confirmed_booking = Booking(
+            booking_reference="HGR-CONF-601",
+            branch_id=self.branch_hyd.id,
+            room_id=room_id,
+            user_id=self.customer.id,
+            booking_type="hourly",
+            status="confirmed",
+            check_in_at=future_start,
+            check_out_at=future_start + timedelta(hours=2),
+            guest_count=1,
+            duration_units=2,
+            unit_rate=Decimal("700.00"),
+            total_amount=Decimal("1400.00"),
+        )
+        db.session.add(confirmed_booking)
+        db.session.commit()
+
+        # cleaning -> maintenance is blocked by upcoming confirmed booking (409)
+        self.assertEqual(
+            self.client.patch(
+                f"/api/rooms/{room_id}/status",
+                headers=self._auth(self.hyd_token),
+                json={"status": "maintenance"},
+            ).status_code,
+            409,
+        )
+
+        # cleaning -> available succeeds even with upcoming confirmed booking; omitted notes preserved
+        clean_done = self.client.patch(
+            f"/api/rooms/{room_id}/status",
+            headers=self._auth(self.hyd_token),
+            json={"status": "available"},
+        )
+        self.assertEqual(clean_done.status_code, 200)
+        clean_room = clean_done.get_json()["room"]
+        self.assertEqual(clean_room["status"], "available")
+        self.assertEqual(clean_room["notes"], "Post-checkout turnover")
+
+        # available -> cleaning conflicts with upcoming confirmed booking (409)
+        self.assertEqual(
+            self.client.patch(
+                f"/api/rooms/{room_id}/status",
+                headers=self._auth(self.hyd_token),
+                json={"status": "cleaning"},
+            ).status_code,
+            409,
+        )
+
+        # Checked-in booking blocks changing occupied -> cleaning (409)
+        confirmed_booking.status = "checked_in"
+        db.session.get(Room, room_id).status = "occupied"
+        db.session.commit()
+
+        self.assertEqual(
+            self.client.patch(
+                f"/api/rooms/{room_id}/status",
+                headers=self._auth(self.hyd_token),
+                json={"status": "cleaning"},
+            ).status_code,
+            409,
+        )
+
+        # Once checked_out, explicit notes update (trimmed) and explicit null clear notes
+        confirmed_booking.status = "checked_out"
+        db.session.commit()
+
+        upd_notes = self.client.patch(
+            f"/api/rooms/{room_id}/status",
+            headers=self._auth(self.hyd_token),
+            json={"status": "cleaning", "notes": "  Deep clean linen  "},
+        )
+        self.assertEqual(upd_notes.status_code, 200)
+        self.assertEqual(upd_notes.get_json()["room"]["notes"], "Deep clean linen")
+
+        clr_notes = self.client.patch(
+            f"/api/rooms/{room_id}/status",
+            headers=self._auth(self.hyd_token),
+            json={"status": "available", "notes": None},
+        )
+        self.assertEqual(clr_notes.status_code, 200)
+        self.assertEqual(clr_notes.get_json()["room"]["status"], "available")
+        self.assertIsNone(clr_notes.get_json()["room"]["notes"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

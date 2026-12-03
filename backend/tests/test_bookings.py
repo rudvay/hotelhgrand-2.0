@@ -1821,6 +1821,85 @@ class TestBookingsAPI(unittest.TestCase):
                 f"Expected 400 for {bad_qs}",
             )
 
+    def test_checkin_checkout_edge_cases_unauth_repeat_room_blocks_and_no_payment(self):
+        # Unauthenticated check-in and check-out return 401
+        self.assertEqual(self.client.patch("/api/bookings/1/check-in").status_code, 401)
+        self.assertEqual(self.client.patch("/api/bookings/1/check-out").status_code, 401)
+
+        ci_1, co_1 = self._future_slot(24, 2)
+        booking_resp = self.client.post(
+            "/api/bookings",
+            headers=self._auth(self.hyd_tok),
+            json={
+                "user_id": self.cust_1.id,
+                "room_id": self.room_hyd_1.id,
+                "booking_type": "hourly",
+                "booking_source": "offline",
+                "check_in_at": ci_1,
+                "check_out_at": co_1,
+            },
+        )
+        self.assertEqual(booking_resp.status_code, 201)
+        booking_id = booking_resp.get_json()["booking"]["id"]
+
+        self.assertEqual(
+            self.client.patch(
+                f"/api/bookings/{booking_id}/confirm", headers=self._auth(self.hyd_tok)
+            ).status_code,
+            200,
+        )
+
+        # Check-in blocked when room is in maintenance or out_of_service (409)
+        for blocked_status in ("maintenance", "out_of_service"):
+            self.room_hyd_1.status = blocked_status
+            db.session.commit()
+            blocked_resp = self.client.patch(
+                f"/api/bookings/{booking_id}/check-in", headers=self._auth(self.hyd_tok)
+            )
+            self.assertEqual(blocked_resp.status_code, 409)
+            self.assertEqual(blocked_resp.get_json()["error"], "room_unavailable")
+
+        # Check-in blocked when room is inactive (400)
+        self.room_hyd_1.status = "available"
+        self.room_hyd_1.is_active = False
+        db.session.commit()
+        inactive_resp = self.client.patch(
+            f"/api/bookings/{booking_id}/check-in", headers=self._auth(self.hyd_tok)
+        )
+        self.assertEqual(inactive_resp.status_code, 400)
+        self.assertEqual(inactive_resp.get_json()["error"], "room_inactive")
+
+        # Restore active + available room: check-in succeeds with 0 payments recorded
+        self.room_hyd_1.is_active = True
+        db.session.commit()
+        pay_summary = self.client.get(
+            f"/api/bookings/{booking_id}/payments", headers=self._auth(self.hyd_tok)
+        ).get_json()
+        self.assertEqual(pay_summary["paid_amount"], 0.0)
+        self.assertGreater(pay_summary["outstanding_balance"], 0.0)
+
+        ok_ci = self.client.patch(
+            f"/api/bookings/{booking_id}/check-in", headers=self._auth(self.hyd_tok)
+        )
+        self.assertEqual(ok_ci.status_code, 200)
+        self.assertEqual(ok_ci.get_json()["booking"]["status"], "checked_in")
+        self.assertEqual(ok_ci.get_json()["booking"]["room"]["status"], "occupied")
+
+        # Repeated check-in on already checked_in booking returns 409 invalid_transition
+        repeat_ci = self.client.patch(
+            f"/api/bookings/{booking_id}/check-in", headers=self._auth(self.hyd_tok)
+        )
+        self.assertEqual(repeat_ci.status_code, 409)
+        self.assertEqual(repeat_ci.get_json()["error"], "invalid_transition")
+
+        # Check-out sets room status to cleaning
+        ok_co = self.client.patch(
+            f"/api/bookings/{booking_id}/check-out", headers=self._auth(self.hyd_tok)
+        )
+        self.assertEqual(ok_co.status_code, 200)
+        self.assertEqual(ok_co.get_json()["booking"]["status"], "checked_out")
+        self.assertEqual(ok_co.get_json()["booking"]["room"]["status"], "cleaning")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
