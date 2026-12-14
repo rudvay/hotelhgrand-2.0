@@ -42,6 +42,7 @@ payments_bp = Blueprint("payments", __name__, url_prefix="/api")
 REFUNDABLE_PAYMENT_STATUSES = ("completed", "partially_refunded")
 TERMINAL_PAYMENT_STATUSES = ("failed", "refunded")
 DISALLOWED_BOOKING_PAYMENT_STATUSES = ("cancelled", "no_show")
+OFFLINE_PAYMENT_METHODS = ("card", "upi", "cash", "bank_transfer", "wallet")
 
 ALLOWED_PAYMENT_TRANSITIONS = {
     "pending": ("completed", "failed"),
@@ -91,6 +92,9 @@ def serialize_payment(payment: Payment) -> dict:
         "refundable_amount": float(refundable),
         "refunded_at": _format_dt(payment.refunded_at),
         "refund_reason": payment.refund_reason,
+        "post_cancellation": bool(getattr(payment, "post_cancellation", False)),
+        "requires_investigation": bool(getattr(payment, "requires_investigation", False)),
+        "investigation_status": getattr(payment, "investigation_status", None),
         "created_at": _format_dt(payment.created_at),
         "updated_at": _format_dt(payment.updated_at),
     }
@@ -137,11 +141,11 @@ def _validate_currency(raw_currency) -> tuple[str | None, tuple | None]:
     return normalized, None
 
 
-def _validate_payment_method(raw_method) -> tuple[str | None, tuple | None]:
-    if not isinstance(raw_method, str) or raw_method.strip() not in PAYMENT_METHODS:
+def _validate_payment_method(raw_method, allowed=PAYMENT_METHODS) -> tuple[str | None, tuple | None]:
+    if not isinstance(raw_method, str) or raw_method.strip() not in allowed:
         return None, json_error(
             "validation_error",
-            f"payment_method must be one of: {', '.join(PAYMENT_METHODS)}.",
+            f"payment_method must be one of: {', '.join(allowed)}.",
             400,
         )
     return raw_method.strip(), None
@@ -229,7 +233,10 @@ def create_payment():
     if amt_err is not None:
         return amt_err
 
-    payment_method, method_err = _validate_payment_method(payload.get("payment_method"))
+    payment_method, method_err = _validate_payment_method(
+        payload.get("payment_method"),
+        allowed=OFFLINE_PAYMENT_METHODS,
+    )
     if method_err is not None:
         return method_err
 
@@ -487,10 +494,28 @@ def payment_summary():
 
     gross_collected = ZERO_MONEY
     total_refunded = ZERO_MONEY
+    late_payment_review_count = 0
+    late_payment_unapplied_amount = ZERO_MONEY
     counts_by_status = {status: 0 for status in PAYMENT_STATUSES}
     counts_by_method = {method: 0 for method in PAYMENT_METHODS}
 
     for payment in payments:
+        is_post_cancellation = bool(getattr(payment, "post_cancellation", False))
+        if is_post_cancellation:
+            if (
+                bool(getattr(payment, "requires_investigation", False))
+                and getattr(payment, "investigation_status", None) == "late_payment_review"
+            ):
+                late_payment_review_count += 1
+                unapplied = (
+                    _to_decimal(payment.amount) - _to_decimal(payment.refunded_amount)
+                ).quantize(CENT)
+                if unapplied > ZERO_MONEY:
+                    late_payment_unapplied_amount = (
+                        late_payment_unapplied_amount + unapplied
+                    ).quantize(CENT)
+            continue
+
         if payment.status in counts_by_status:
             counts_by_status[payment.status] += 1
         if payment.payment_method in counts_by_method:
@@ -510,10 +535,12 @@ def payment_summary():
                     "start_date": raw_start.strip() if isinstance(raw_start, str) and raw_start.strip() else None,
                     "end_date": raw_end.strip() if isinstance(raw_end, str) and raw_end.strip() else None,
                 },
-                "total_payments": len(payments),
+                "total_payments": sum(counts_by_status.values()),
                 "gross_collected_amount": float(gross_collected),
                 "total_refunded_amount": float(total_refunded),
                 "net_collected_amount": float(net_collected),
+                "late_payment_review_count": late_payment_review_count,
+                "late_payment_unapplied_amount": float(late_payment_unapplied_amount),
                 "counts_by_status": counts_by_status,
                 "counts_by_method": counts_by_method,
                 "definitions": {
@@ -805,6 +832,9 @@ def refund_payment(payment_id: int):
 
         if new_refunded == original_amount:
             payment.status = "refunded"
+            if getattr(payment, "requires_investigation", False):
+                payment.requires_investigation = False
+                payment.investigation_status = "resolved"
         else:
             payment.status = "partially_refunded"
 

@@ -5,6 +5,7 @@ import type { PublicBranch, RoomCategory, RoomStatus, StaffRoom } from "../../ty
 import { formatInr } from "../../utils/format";
 import {
   createInitialRoomFormState,
+  formatCategoryRateOptionLabel,
   PRESET_AMENITIES,
   type RoomFormErrors,
   type RoomFormState,
@@ -345,7 +346,7 @@ export function RoomFormModal({
                 </option>
                 {branchCategories.map((cat) => (
                   <option key={cat.id} value={cat.id}>
-                    {cat.name} ({formatInr(cat.base_hourly_rate)}/hr · {formatInr(cat.base_full_day_rate)}/day)
+                    {formatCategoryRateOptionLabel(cat)}
                   </option>
                 ))}
               </select>
@@ -574,7 +575,9 @@ export function RoomFormModal({
                     <span className="field-hint">
                       {categoryHourly !== null
                         ? `Inherited from ${categoryName} Category: ${formatInr(categoryHourly)} / hour`
-                        : "Select a category to preview default hourly rate"}
+                        : selectedCategory
+                          ? `${categoryName} Category hourly rate is not configured`
+                          : "Select a category to preview default hourly rate"}
                     </span>
                     {form.hourlyRateInput.trim() ? (
                       <button
@@ -629,7 +632,9 @@ export function RoomFormModal({
                     <span className="field-hint">
                       {categoryFullDay !== null
                         ? `Inherited from ${categoryName} Category: ${formatInr(categoryFullDay)} / day`
-                        : "Select a category to preview default full-day rate"}
+                        : selectedCategory
+                          ? `${categoryName} Category full-day rate is not configured`
+                          : "Select a category to preview default full-day rate"}
                     </span>
                     {form.fullDayRateInput.trim() ? (
                       <button

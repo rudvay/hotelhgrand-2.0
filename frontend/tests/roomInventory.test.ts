@@ -30,15 +30,18 @@ registerHooks({
 const { patchStaffRoomStatus } = await import("../src/services/inventoryApi.ts");
 import type { AuthUser, PublicBranch, StaffRoom } from "../src/types/api.ts";
 import { validateAvailabilityInput } from "../src/utils/availability.ts";
-import {
+const { formatInr, formatOptionalInr } = await import("../src/utils/format.ts");
+const {
   acFilterToQueryParam,
   canManageInventory,
   createInitialRoomFormState,
+  formatCategoryRateOptionLabel,
   formatRuleSourceLabel,
   getAuthorizedBranchOptions,
   validateAmenityCandidate,
+  validateAndBuildCategoryPayload,
   validateAndBuildRoomPayload,
-} from "../src/utils/roomForm.ts";
+} = await import("../src/utils/roomForm.ts");
 
 const SAMPLE_BRANCHES: PublicBranch[] = [
   {
@@ -475,4 +478,82 @@ test("patchStaffRoomStatus sends PATCH with auth, handles omitted/explicit/null 
     globalThis.fetch = originalFetch;
     delete (globalThis as unknown as { window?: unknown }).window;
   }
+});
+
+test("category payload builder and formatters support missing null rates without zero fallback", () => {
+  const unpriced = validateAndBuildCategoryPayload({
+    isEdit: false,
+    isOwner: true,
+    branchId: "1",
+    name: "Standard",
+    description: "Temp dev category",
+    baseHourlyRate: "",
+    baseFullDayRate: "   ",
+    minBookingHours: "1",
+    maxOccupancy: "2",
+    isActive: true,
+  });
+  assert.equal(unpriced.ok, true);
+  if (!unpriced.ok) return;
+  assert.equal(unpriced.payload.base_hourly_rate, null);
+  assert.equal(unpriced.payload.base_full_day_rate, null);
+
+  const partial = validateAndBuildCategoryPayload({
+    isEdit: true,
+    isOwner: false,
+    branchId: "1",
+    name: "Standard",
+    description: "",
+    baseHourlyRate: "450.5",
+    baseFullDayRate: "",
+    minBookingHours: "1",
+    maxOccupancy: "2",
+    isActive: true,
+  });
+  assert.equal(partial.ok, true);
+  if (!partial.ok) return;
+  assert.equal(partial.payload.base_hourly_rate, 450.5);
+  assert.equal(partial.payload.base_full_day_rate, null);
+
+  const negativeRejected = validateAndBuildCategoryPayload({
+    isEdit: false,
+    isOwner: true,
+    branchId: "1",
+    name: "Bad Negative",
+    description: "",
+    baseHourlyRate: "-10",
+    baseFullDayRate: "",
+    minBookingHours: "1",
+    maxOccupancy: "2",
+    isActive: true,
+  });
+  assert.equal(negativeRejected.ok, false);
+
+  assert.equal(formatOptionalInr(null), "Price not configured");
+  assert.equal(formatOptionalInr(undefined, "Not set"), "Not set");
+  assert.equal(formatOptionalInr(750), formatInr(750));
+  assert.equal(
+    formatCategoryRateOptionLabel({
+      name: "Standard",
+      base_hourly_rate: null,
+      base_full_day_rate: null,
+    }),
+    "Standard (Price not configured)"
+  );
+  assert.match(
+    formatCategoryRateOptionLabel({
+      name: "Standard",
+      base_hourly_rate: 500,
+      base_full_day_rate: null,
+    }),
+    /Hourly|500.*Full-day: Not set/
+  );
+  assert.equal(
+    formatCategoryRateOptionLabel({
+      name: "Deluxe",
+      base_hourly_rate: 750,
+      base_full_day_rate: 4500,
+    }),
+    `Deluxe (${formatInr(750)}/hr · ${formatInr(4500)}/day)`
+  );
 });

@@ -9,20 +9,41 @@ import type {
   BookingStatus,
   BookingType,
   BookingsListResponse,
+  CreateBookingPayload,
+  CreateCustomerPayload,
   CreatePaymentPayload,
-  ExtendBookingPayload,
+  DashboardNotificationRecord,
   PaymentMethod,
   PaymentRecord,
   PaymentStatus,
   PaymentSummaryResponse,
+  PublicAvailabilityResponse,
+  PublicAvailableRoom,
   PublicBranch,
   RefundPaymentPayload,
   RoomStatus,
   StaffBooking,
   StaffRoom,
+  UpdateBookingPayload,
   UserRole,
 } from "../types/api";
+import type { StaffAvailabilityParams } from "../services/inventoryApi.ts";
+import { validateAvailabilityInput } from "./availability.ts";
+import {
+  normalizePhoneCountryCode,
+  validateContactEmail,
+  validateContactFullName,
+  validateContactPhone,
+} from "./authValidation.ts";
 import { formatInr } from "./format.ts";
+import {
+  PROPERTY_TIME_ZONE,
+  PROPERTY_TIME_ZONE_OFFSET,
+  parsePropertyDateTimeLocalToDate,
+  parseValidDateKey,
+} from "./propertyTime.ts";
+
+export { PROPERTY_TIME_ZONE };
 
 export interface LocalDayBoundaries {
   date: string;
@@ -41,13 +62,21 @@ export interface RoomStatusSummary {
   out_of_service: number;
 }
 
-export const PROPERTY_TIME_ZONE = "Asia/Kolkata";
-const PROPERTY_TIME_ZONE_OFFSET = "+05:30";
-
 const propertyDateKeyFormatter = new Intl.DateTimeFormat("en-US", {
   year: "numeric",
   month: "2-digit",
   day: "2-digit",
+  timeZone: PROPERTY_TIME_ZONE,
+});
+
+const propertyDateTimeLocalFormatter = new Intl.DateTimeFormat("en-GB", {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
   timeZone: PROPERTY_TIME_ZONE,
 });
 
@@ -140,37 +169,6 @@ export interface PropertyDateRangeValidation {
   error: string | null;
 }
 
-const DATE_KEY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
-
-function parseValidDateKey(dateStr: string): string | null {
-  if (typeof dateStr !== "string") {
-    return null;
-  }
-  const trimmed = dateStr.trim();
-  const match = DATE_KEY_PATTERN.exec(trimmed);
-  if (!match) {
-    return null;
-  }
-
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) {
-    return null;
-  }
-
-  const utcCheck = new Date(Date.UTC(year, month - 1, day));
-  if (
-    utcCheck.getUTCFullYear() !== year ||
-    utcCheck.getUTCMonth() !== month - 1 ||
-    utcCheck.getUTCDate() !== day
-  ) {
-    return null;
-  }
-
-  return trimmed;
-}
-
 /**
  * Return the YYYY-MM-DD calendar date in Asia/Kolkata for the given instant.
  */
@@ -189,6 +187,45 @@ export function getPropertyCurrentDateKey(referenceDate: Date = new Date()): str
   }
 
   return `${year}-${month}-${day}`;
+}
+
+/**
+ * Format an authoritative ISO-8601 timestamp into an Asia/Kolkata datetime-local string
+ * (YYYY-MM-DDTHH:mm, or YYYY-MM-DDTHH:mm:ss when seconds are non-zero) without local-TZ drift.
+ */
+export function isoToPropertyDateTimeLocal(
+  isoTimestamp: string | null | undefined
+): string {
+  if (typeof isoTimestamp !== "string" || !isoTimestamp.trim()) {
+    return "";
+  }
+  const parsed = new Date(isoTimestamp.trim());
+  if (Number.isNaN(parsed.getTime())) {
+    return "";
+  }
+  const parts = propertyDateTimeLocalFormatter.formatToParts(parsed);
+  const get = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((part) => part.type === type)?.value ?? "";
+  const year = get("year");
+  const month = get("month");
+  const day = get("day");
+  const hour = get("hour") === "24" ? "00" : get("hour");
+  const minute = get("minute");
+  const second = get("second");
+  if (!year || !month || !day || !hour || !minute) {
+    return "";
+  }
+  const base = `${year}-${month}-${day}T${hour}:${minute}`;
+  return second && second !== "00" ? `${base}:${second}` : base;
+}
+
+/**
+ * Convert an Asia/Kolkata datetime-local string (YYYY-MM-DDTHH:mm[:ss]) or timezone-aware
+ * ISO-8601 timestamp into a normalized UTC ISO-8601 string (ending in Z), or null if invalid.
+ */
+export function propertyDateTimeLocalToIsoUtc(rawValue: string): string | null {
+  const parsed = parsePropertyDateTimeLocalToDate(rawValue);
+  return parsed ? formatUtcIsoString(parsed) : null;
 }
 
 /**
@@ -973,482 +1010,14 @@ export function canCheckOutBooking(
   return getCheckOutBlockReason(booking) === null;
 }
 
-export type BookingExtensionUnit = "hours" | "days";
-
-export const MAX_BOOKING_EXTENSION_HOURS = 168;
-export const MAX_BOOKING_EXTENSION_DAYS = 90;
-
-const HOUR_MS = 60 * 60 * 1000;
-const DAY_MS = 24 * HOUR_MS;
 const MAX_CURRENCY_PAISE = 9_999_999_999; // INR 99,999,999.99 backend limit
-const TZ_AWARE_ISO_SUFFIX_PATTERN = /(?:Z|[+-]\d{2}:?\d{2})$/i;
-
-export type BookingExtensionValue = number | ExtendBookingPayload;
-
-export interface AllowedExtensionUnitsDescriptor {
-  unit: BookingExtensionUnit;
-  singularLabel: string;
-  pluralLabel: string;
-  maxUnits: number;
-  payloadKey: "extend_hours" | "extend_days";
-}
-
-export interface BookingExtensionValidationResult {
-  valid: boolean;
-  error: string | null;
-  unit: BookingExtensionUnit | null;
-  extensionUnits: number | null;
-  projectedCheckOutAt: string | null;
-}
-
-export interface ExtendedBookingPreview {
-  bookingId: number;
-  bookingReference: string;
-  bookingType: BookingType;
-  unit: BookingExtensionUnit;
-  extensionUnits: number;
-  currentDurationUnits: number;
-  projectedDurationUnits: number;
-  currentCheckOutAt: string;
-  projectedCheckOutAt: string;
-  projectedCheckOutLabel: string;
-  unitRate: number;
-  currentTotalAmount: number;
-  additionalChargeEstimate: number;
-  projectedTotalAmount: number;
-  payload: ExtendBookingPayload;
-}
-
-function parseTzAwareIsoDate(isoTimestamp: unknown): Date | null {
-  if (typeof isoTimestamp !== "string") {
-    return null;
-  }
-  const trimmed = isoTimestamp.trim();
-  if (!trimmed || !TZ_AWARE_ISO_SUFFIX_PATTERN.test(trimmed)) {
-    return null;
-  }
-  const parsed = new Date(trimmed);
-  if (Number.isNaN(parsed.getTime())) {
-    return null;
-  }
-  return parsed;
-}
-
-function toPaise(amount: unknown): number | null {
-  if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0) {
-    return null;
-  }
-  const paise = Math.round(amount * 100);
-  if (!Number.isSafeInteger(paise) || paise > MAX_CURRENCY_PAISE) {
-    return null;
-  }
-  return paise;
-}
-
-function fromPaise(paise: number): number {
-  return Math.round(paise) / 100;
-}
 
 function formatUtcIsoString(date: Date): string {
   return date.toISOString().replace(/\.000Z$/, "Z");
 }
 
-function getExtensionUnitMs(bookingType: BookingType): number {
-  return bookingType === "hourly" ? HOUR_MS : DAY_MS;
-}
-
 function isSupportedBookingType(value: unknown): value is BookingType {
   return value === "hourly" || value === "full_day";
-}
-
-/**
- * Describe allowed stay extension increments for hourly (hours) and full_day (24h days) bookings,
- * or return null when booking type is missing or unsupported.
- */
-export function getAllowedExtensionUnits(
-  booking: Pick<StaffBooking, "booking_type"> | Partial<StaffBooking> | null | undefined
-): AllowedExtensionUnitsDescriptor | null {
-  if (!booking || typeof booking !== "object" || !isSupportedBookingType(booking.booking_type)) {
-    return null;
-  }
-  if (booking.booking_type === "hourly") {
-    return {
-      unit: "hours",
-      singularLabel: "hour",
-      pluralLabel: "hours",
-      maxUnits: MAX_BOOKING_EXTENSION_HOURS,
-      payloadKey: "extend_hours",
-    };
-  }
-  return {
-    unit: "days",
-    singularLabel: "day",
-    pluralLabel: "days",
-    maxUnits: MAX_BOOKING_EXTENSION_DAYS,
-    payloadKey: "extend_days",
-  };
-}
-
-/**
- * Explain why a booking cannot be extended right now, or return null when eligible.
- * Only checked_in bookings with valid hourly/full_day schedules and original rate data can extend.
- */
-export function getExtendBlockReason(
-  booking: Partial<StaffBooking> | null | undefined
-): string | null {
-  if (!booking || typeof booking !== "object") {
-    return "Booking details are unavailable.";
-  }
-
-  if (
-    booking.id !== undefined &&
-    (typeof booking.id !== "number" || !Number.isSafeInteger(booking.id) || booking.id < 1)
-  ) {
-    return "Booking identifier is invalid.";
-  }
-
-  if (booking.status !== "checked_in") {
-    switch (booking.status) {
-      case "pending":
-        return "Booking must be confirmed and checked in before extending stay.";
-      case "confirmed":
-        return "Check in the guest before extending this reservation.";
-      case "checked_out":
-        return "Checked-out bookings cannot be extended.";
-      case "cancelled":
-      case "no_show":
-        return `${getBookingStatusLabel(booking.status)} bookings cannot be extended.`;
-      default:
-        return "Only checked-in stays can be extended.";
-    }
-  }
-
-  if (!isSupportedBookingType(booking.booking_type)) {
-    return "Unsupported booking type cannot be extended.";
-  }
-
-  const checkInDate = parseTzAwareIsoDate(booking.check_in_at);
-  const checkOutDate = parseTzAwareIsoDate(booking.check_out_at);
-  if (!checkInDate || !checkOutDate) {
-    return "Booking check-in or check-out timestamp is invalid or missing a timezone offset.";
-  }
-
-  const stayDiffMs = checkOutDate.getTime() - checkInDate.getTime();
-  if (stayDiffMs <= 0) {
-    return "Booking check-out time must be strictly after check-in time.";
-  }
-
-  const unitMs = getExtensionUnitMs(booking.booking_type);
-  if (stayDiffMs % unitMs !== 0) {
-    return booking.booking_type === "hourly"
-      ? "Hourly stay schedule must be in whole-hour increments to extend."
-      : "Full-day stay schedule must be in whole 24-hour day increments to extend.";
-  }
-
-  if (
-    typeof booking.duration_units !== "number" ||
-    !Number.isSafeInteger(booking.duration_units) ||
-    booking.duration_units < 1
-  ) {
-    return "Booking duration metadata is invalid.";
-  }
-
-  if (toPaise(booking.unit_rate) === null) {
-    return "Booking unit rate snapshot is missing or invalid.";
-  }
-
-  return null;
-}
-
-/**
- * Return true when a booking is eligible for stay extension ("checked_in" with valid metadata).
- */
-export function canExtendBooking(
-  booking: Partial<StaffBooking> | null | undefined
-): boolean {
-  return getExtendBlockReason(booking) === null;
-}
-
-function invalidExtensionResult(
-  error: string,
-  unit: BookingExtensionUnit | null = null
-): BookingExtensionValidationResult {
-  return {
-    valid: false,
-    error,
-    unit,
-    extensionUnits: null,
-    projectedCheckOutAt: null,
-  };
-}
-
-/**
- * Validate a proposed stay extension increment (positive whole hours/days or ExtendBookingPayload)
- * against eligibility, practical max limits, whole-unit rules, and MAX_CURRENCY_AMOUNT.
- */
-export function validateBookingExtension(
-  booking: Partial<StaffBooking> | null | undefined,
-  extensionValue: unknown
-): BookingExtensionValidationResult {
-  const blockReason = getExtendBlockReason(booking);
-  if (blockReason || !booking) {
-    return invalidExtensionResult(blockReason ?? "Booking details are unavailable.");
-  }
-
-  const descriptor = getAllowedExtensionUnits(booking);
-  if (!descriptor || !isSupportedBookingType(booking.booking_type)) {
-    return invalidExtensionResult("Unsupported booking type cannot be extended.");
-  }
-
-  const checkInDate = parseTzAwareIsoDate(booking.check_in_at);
-  const checkOutDate = parseTzAwareIsoDate(booking.check_out_at);
-  const unitRatePaise = toPaise(booking.unit_rate);
-  if (!checkInDate || !checkOutDate || unitRatePaise === null) {
-    return invalidExtensionResult("Booking schedule or rate data is invalid.", descriptor.unit);
-  }
-
-  const unitMs = getExtensionUnitMs(booking.booking_type);
-  let extensionUnits: number | null = null;
-  let projectedCheckOutDate: Date | null = null;
-
-  if (typeof extensionValue === "number") {
-    if (!Number.isFinite(extensionValue) || !Number.isInteger(extensionValue)) {
-      return invalidExtensionResult(
-        `Extension ${descriptor.pluralLabel} must be a whole integer.`,
-        descriptor.unit
-      );
-    }
-    if (!Number.isSafeInteger(extensionValue) || extensionValue < 1) {
-      return invalidExtensionResult(
-        `Extension duration must be at least 1 ${descriptor.singularLabel}.`,
-        descriptor.unit
-      );
-    }
-    if (extensionValue > descriptor.maxUnits) {
-      return invalidExtensionResult(
-        `Stay extensions are capped at ${descriptor.maxUnits} ${descriptor.pluralLabel} per request.`,
-        descriptor.unit
-      );
-    }
-    extensionUnits = extensionValue;
-    projectedCheckOutDate = new Date(checkOutDate.getTime() + extensionUnits * unitMs);
-  } else if (extensionValue && typeof extensionValue === "object" && !Array.isArray(extensionValue)) {
-    const record = extensionValue as Record<string, unknown>;
-    const hasCheckOut = record.check_out_at !== undefined && record.check_out_at !== null;
-    const hasNewCheckOut =
-      record.new_check_out_at !== undefined && record.new_check_out_at !== null;
-    const hasHours = record.extend_hours !== undefined && record.extend_hours !== null;
-    const hasDays = record.extend_days !== undefined && record.extend_days !== null;
-    const hasDt = hasCheckOut || hasNewCheckOut;
-    const hasDuration = hasHours || hasDays;
-
-    if (!hasDt && !hasDuration) {
-      return invalidExtensionResult(
-        `Provide extension ${descriptor.pluralLabel} or a new check-out timestamp.`,
-        descriptor.unit
-      );
-    }
-    if (hasDt && hasDuration) {
-      return invalidExtensionResult(
-        "Provide either a new checkout timestamp or an extension duration, not both.",
-        descriptor.unit
-      );
-    }
-    if (hasHours && hasDays) {
-      return invalidExtensionResult(
-        "Provide either extend_hours or extend_days, not both.",
-        descriptor.unit
-      );
-    }
-
-    if (hasHours || hasDays) {
-      if (hasHours && booking.booking_type !== "hourly") {
-        return invalidExtensionResult(
-          "extend_hours can only be used for hourly bookings.",
-          descriptor.unit
-        );
-      }
-      if (hasDays && booking.booking_type !== "full_day") {
-        return invalidExtensionResult(
-          "extend_days can only be used for full_day bookings.",
-          descriptor.unit
-        );
-      }
-      const rawUnits = hasHours ? record.extend_hours : record.extend_days;
-      if (typeof rawUnits !== "number" || !Number.isFinite(rawUnits) || !Number.isInteger(rawUnits)) {
-        return invalidExtensionResult(
-          `Extension ${descriptor.pluralLabel} must be a whole integer.`,
-          descriptor.unit
-        );
-      }
-      if (!Number.isSafeInteger(rawUnits) || rawUnits < 1) {
-        return invalidExtensionResult(
-          `Extension duration must be at least 1 ${descriptor.singularLabel}.`,
-          descriptor.unit
-        );
-      }
-      if (rawUnits > descriptor.maxUnits) {
-        return invalidExtensionResult(
-          `Stay extensions are capped at ${descriptor.maxUnits} ${descriptor.pluralLabel} per request.`,
-          descriptor.unit
-        );
-      }
-      extensionUnits = rawUnits;
-      projectedCheckOutDate = new Date(checkOutDate.getTime() + extensionUnits * unitMs);
-    } else {
-      const parsedCo = hasCheckOut ? parseTzAwareIsoDate(record.check_out_at) : null;
-      const parsedNewCo = hasNewCheckOut ? parseTzAwareIsoDate(record.new_check_out_at) : null;
-      if ((hasCheckOut && !parsedCo) || (hasNewCheckOut && !parsedNewCo)) {
-        return invalidExtensionResult(
-          "New checkout timestamp must be a valid ISO-8601 datetime with timezone offset.",
-          descriptor.unit
-        );
-      }
-      if (parsedCo && parsedNewCo && parsedCo.getTime() !== parsedNewCo.getTime()) {
-        return invalidExtensionResult(
-          "Conflicting check_out_at and new_check_out_at values provided.",
-          descriptor.unit
-        );
-      }
-      const targetDate = parsedNewCo ?? parsedCo;
-      if (!targetDate || targetDate.getTime() <= checkOutDate.getTime()) {
-        return invalidExtensionResult(
-          "New check-out time must be strictly after the booking's current check-out time.",
-          descriptor.unit
-        );
-      }
-      const extensionDiffMs = targetDate.getTime() - checkOutDate.getTime();
-      if (extensionDiffMs % unitMs !== 0) {
-        return invalidExtensionResult(
-          booking.booking_type === "hourly"
-            ? "Hourly bookings must extend in whole-hour increments."
-            : "Full-day bookings must extend in whole 24-hour day increments.",
-          descriptor.unit
-        );
-      }
-      const computedUnits = extensionDiffMs / unitMs;
-      if (!Number.isSafeInteger(computedUnits) || computedUnits < 1) {
-        return invalidExtensionResult(
-          `Extension duration must be at least 1 ${descriptor.singularLabel}.`,
-          descriptor.unit
-        );
-      }
-      if (computedUnits > descriptor.maxUnits) {
-        return invalidExtensionResult(
-          `Stay extensions are capped at ${descriptor.maxUnits} ${descriptor.pluralLabel} per request.`,
-          descriptor.unit
-        );
-      }
-      extensionUnits = computedUnits;
-      projectedCheckOutDate = targetDate;
-    }
-  } else {
-    return invalidExtensionResult(
-      `Extension ${descriptor.pluralLabel} must be a positive whole integer.`,
-      descriptor.unit
-    );
-  }
-
-  if (!projectedCheckOutDate || Number.isNaN(projectedCheckOutDate.getTime())) {
-    return invalidExtensionResult("Projected check-out timestamp is out of range.", descriptor.unit);
-  }
-
-  const currentDurationUnits = Math.round(
-    (checkOutDate.getTime() - checkInDate.getTime()) / unitMs
-  );
-  const projectedDurationUnits = currentDurationUnits + extensionUnits;
-  const projectedTotalPaise = unitRatePaise * projectedDurationUnits;
-  if (!Number.isSafeInteger(projectedTotalPaise) || projectedTotalPaise > MAX_CURRENCY_PAISE) {
-    return invalidExtensionResult(
-      "Projected stay total exceeds the maximum supported booking amount.",
-      descriptor.unit
-    );
-  }
-
-  return {
-    valid: true,
-    error: null,
-    unit: descriptor.unit,
-    extensionUnits,
-    projectedCheckOutAt: formatUtcIsoString(projectedCheckOutDate),
-  };
-}
-
-/**
- * Compute an authoritative non-mutating preview of a booking extension using the booking's
- * original unit_rate snapshot without estimating or fabricating payment/balance state.
- * Returns null if the booking or extension input is invalid.
- */
-export function calculateExtendedBookingPreview(
-  booking: Partial<StaffBooking> | null | undefined,
-  extensionValue: unknown
-): ExtendedBookingPreview | null {
-  const validation = validateBookingExtension(booking, extensionValue);
-  if (
-    !validation.valid ||
-    validation.extensionUnits === null ||
-    validation.projectedCheckOutAt === null ||
-    validation.unit === null ||
-    !booking ||
-    !isSupportedBookingType(booking.booking_type) ||
-    typeof booking.id !== "number" ||
-    !Number.isSafeInteger(booking.id) ||
-    booking.id < 1
-  ) {
-    return null;
-  }
-
-  const descriptor = getAllowedExtensionUnits(booking);
-  const checkInDate = parseTzAwareIsoDate(booking.check_in_at);
-  const checkOutDate = parseTzAwareIsoDate(booking.check_out_at);
-  const unitRatePaise = toPaise(booking.unit_rate);
-  if (!descriptor || !checkInDate || !checkOutDate || unitRatePaise === null) {
-    return null;
-  }
-
-  const unitMs = getExtensionUnitMs(booking.booking_type);
-  const currentDurationUnits = Math.round(
-    (checkOutDate.getTime() - checkInDate.getTime()) / unitMs
-  );
-  const projectedDurationUnits = currentDurationUnits + validation.extensionUnits;
-  const currentTotalPaise =
-    toPaise(booking.total_amount) ?? unitRatePaise * currentDurationUnits;
-  const additionalChargePaise = unitRatePaise * validation.extensionUnits;
-  const projectedTotalPaise = unitRatePaise * projectedDurationUnits;
-
-  if (
-    !Number.isSafeInteger(additionalChargePaise) ||
-    !Number.isSafeInteger(projectedTotalPaise) ||
-    projectedTotalPaise > MAX_CURRENCY_PAISE
-  ) {
-    return null;
-  }
-
-  const payload: ExtendBookingPayload =
-    descriptor.payloadKey === "extend_hours"
-      ? { extend_hours: validation.extensionUnits }
-      : { extend_days: validation.extensionUnits };
-
-  return {
-    bookingId: booking.id,
-    bookingReference:
-      typeof booking.booking_reference === "string" && booking.booking_reference.trim()
-        ? booking.booking_reference
-        : `#${booking.id}`,
-    bookingType: booking.booking_type,
-    unit: descriptor.unit,
-    extensionUnits: validation.extensionUnits,
-    currentDurationUnits,
-    projectedDurationUnits,
-    currentCheckOutAt: formatUtcIsoString(checkOutDate),
-    projectedCheckOutAt: validation.projectedCheckOutAt,
-    projectedCheckOutLabel: formatBookingDateTime(validation.projectedCheckOutAt),
-    unitRate: fromPaise(unitRatePaise),
-    currentTotalAmount: fromPaise(currentTotalPaise),
-    additionalChargeEstimate: fromPaise(additionalChargePaise),
-    projectedTotalAmount: fromPaise(projectedTotalPaise),
-    payload,
-  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1521,6 +1090,8 @@ export function getPaymentMethodLabel(
       return "Card";
     case "bank_transfer":
       return "Bank Transfer";
+    case "netbanking":
+      return "NetBanking";
     case "wallet":
       return "Wallet";
     default:
@@ -2548,5 +2119,1099 @@ export function buildBookingReceiptSummary(params: {
     outstandingBalanceFormatted: formatInr(outstandingBalance),
     selectedPayment: resolvedSelectedPayment,
     paymentHistory,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Day 11 Stage 1: Staff Booking Lifecycle, Search, Creation & Edit Helpers   */
+/* -------------------------------------------------------------------------- */
+
+export type StaffBookingSource = Extract<BookingSource, "offline" | "walk_in">;
+
+export const STAFF_BOOKING_SOURCES: readonly StaffBookingSource[] = ["offline", "walk_in"];
+export const MAX_CUSTOMER_SEARCH_LENGTH = 120;
+export const MAX_BOOKING_SEARCH_LENGTH = 120;
+export const MAX_BOOKING_REFERENCE_LENGTH = 32;
+export const MAX_SPECIAL_REQUESTS_LENGTH = 1000;
+
+function parsePositiveIntegerId(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && value >= 1 ? value : null;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      return null;
+    }
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null;
+  }
+  return null;
+}
+
+function getBookingScopeBlockReason(
+  booking: Partial<StaffBooking> | null | undefined,
+  scope: OperationsRoleScope | null | undefined,
+  actionDescription: string
+): string | null {
+  if (!booking || typeof booking !== "object") {
+    return "Booking details are unavailable.";
+  }
+
+  if (
+    booking.id !== undefined &&
+    (typeof booking.id !== "number" || !Number.isSafeInteger(booking.id) || booking.id < 1)
+  ) {
+    return "Booking identifier is invalid.";
+  }
+
+  if (!scope) {
+    return null;
+  }
+
+  if ((!scope.isOwner && !scope.isBranchManager) || scope.missingAssignedBranch) {
+    return `Your account does not have an authorized branch scope to ${actionDescription}.`;
+  }
+
+  if (
+    scope.isBranchManager &&
+    (typeof booking.branch_id !== "number" ||
+      !Number.isSafeInteger(booking.branch_id) ||
+      booking.branch_id !== scope.effectiveBranchId)
+  ) {
+    return "Branch managers can only manage bookings in their assigned branch.";
+  }
+
+  return null;
+}
+
+function resolveBranchScopeForBookingInput(
+  scope: OperationsRoleScope | null | undefined,
+  rawBranchId: unknown,
+  options: { requireBranchId: boolean; actionLabel: string }
+): { valid: true; branchId: number | null } | { valid: false; error: string } {
+  if (!scope || (!scope.isOwner && !scope.isBranchManager) || scope.missingAssignedBranch) {
+    return {
+      valid: false,
+      error: `Your account does not have an authorized branch scope to ${options.actionLabel}.`,
+    };
+  }
+
+  const hasSuppliedBranch =
+    rawBranchId !== null &&
+    rawBranchId !== undefined &&
+    !(typeof rawBranchId === "string" && rawBranchId.trim() === "");
+
+  const parsedSuppliedBranchId = hasSuppliedBranch ? parsePositiveIntegerId(rawBranchId) : null;
+  if (hasSuppliedBranch && parsedSuppliedBranchId === null) {
+    return { valid: false, error: "Select a valid branch." };
+  }
+
+  if (scope.isBranchManager) {
+    if (
+      parsedSuppliedBranchId !== null &&
+      parsedSuppliedBranchId !== scope.effectiveBranchId
+    ) {
+      return {
+        valid: false,
+        error: "Branch managers can only manage bookings in their assigned branch.",
+      };
+    }
+    return { valid: true, branchId: scope.effectiveBranchId };
+  }
+
+  const effectiveOwnerBranchId =
+    parsedSuppliedBranchId ?? normalizePositiveBranchId(scope.effectiveBranchId);
+  if (options.requireBranchId && effectiveOwnerBranchId === null) {
+    return { valid: false, error: "Select a valid branch before continuing." };
+  }
+  return { valid: true, branchId: effectiveOwnerBranchId };
+}
+
+/**
+ * Explain why a booking cannot be confirmed right now, or return null when eligible.
+ * Only pending bookings may be confirmed.
+ */
+export function getConfirmBookingBlockReason(
+  booking: Partial<StaffBooking> | null | undefined,
+  scope?: OperationsRoleScope | null
+): string | null {
+  const scopeReason = getBookingScopeBlockReason(booking, scope, "confirm this booking");
+  if (scopeReason) {
+    return scopeReason;
+  }
+  if (booking?.status === "pending") {
+    return null;
+  }
+  switch (booking?.status) {
+    case "confirmed":
+      return "Booking is already confirmed.";
+    case "checked_in":
+    case "checked_out":
+    case "cancelled":
+    case "no_show":
+      return `${getBookingStatusLabel(booking.status)} bookings cannot be confirmed.`;
+    default:
+      return "Only pending bookings can be confirmed.";
+  }
+}
+
+/**
+ * Return true when a booking is eligible for confirmation by the authorized scope.
+ */
+export function canConfirmBooking(
+  booking: Partial<StaffBooking> | null | undefined,
+  scope?: OperationsRoleScope | null
+): boolean {
+  return getConfirmBookingBlockReason(booking, scope) === null;
+}
+
+/**
+ * Explain why a booking cannot be edited right now, or return null when eligible.
+ * Only pending and confirmed bookings may be edited.
+ */
+export function getEditBookingBlockReason(
+  booking: Partial<StaffBooking> | null | undefined,
+  scope?: OperationsRoleScope | null
+): string | null {
+  const scopeReason = getBookingScopeBlockReason(booking, scope, "edit this booking");
+  if (scopeReason) {
+    return scopeReason;
+  }
+  if (booking?.status === "pending" || booking?.status === "confirmed") {
+    return null;
+  }
+  switch (booking?.status) {
+    case "checked_in":
+      return "Checked-in stays cannot be edited in software. Handle stay adjustments offline at the branch.";
+    case "checked_out":
+    case "cancelled":
+    case "no_show":
+      return `${getBookingStatusLabel(booking.status)} bookings cannot be edited.`;
+    default:
+      return "Only pending or confirmed bookings can be edited.";
+  }
+}
+
+/**
+ * Return true when a booking is eligible for editing by the authorized scope.
+ */
+export function canEditBooking(
+  booking: Partial<StaffBooking> | null | undefined,
+  scope?: OperationsRoleScope | null
+): boolean {
+  return getEditBookingBlockReason(booking, scope) === null;
+}
+
+/**
+ * Explain why a booking cannot be cancelled right now, or return null when eligible.
+ * Only pending and confirmed bookings may be cancelled.
+ */
+export function getCancelBookingBlockReason(
+  booking: Partial<StaffBooking> | null | undefined,
+  scope?: OperationsRoleScope | null
+): string | null {
+  const scopeReason = getBookingScopeBlockReason(booking, scope, "cancel this booking");
+  if (scopeReason) {
+    return scopeReason;
+  }
+  if (booking?.status === "pending" || booking?.status === "confirmed") {
+    return null;
+  }
+  switch (booking?.status) {
+    case "checked_in":
+      return "Checked-in stays cannot be cancelled; check out the guest instead.";
+    case "cancelled":
+      return "Booking is already cancelled.";
+    case "checked_out":
+    case "no_show":
+      return `${getBookingStatusLabel(booking.status)} bookings cannot be cancelled.`;
+    default:
+      return "Only pending or confirmed bookings can be cancelled.";
+  }
+}
+
+/**
+ * Return true when a booking is eligible for cancellation by the authorized scope.
+ */
+export function canCancelBooking(
+  booking: Partial<StaffBooking> | null | undefined,
+  scope?: OperationsRoleScope | null
+): boolean {
+  return getCancelBookingBlockReason(booking, scope) === null;
+}
+
+/**
+ * Explain why a booking cannot be marked as no-show right now, or return null when eligible.
+ * Only confirmed bookings may be marked as no-show.
+ */
+export function getMarkNoShowBlockReason(
+  booking: Partial<StaffBooking> | null | undefined,
+  scope?: OperationsRoleScope | null
+): string | null {
+  const scopeReason = getBookingScopeBlockReason(booking, scope, "mark this booking as no-show");
+  if (scopeReason) {
+    return scopeReason;
+  }
+  if (booking?.status === "confirmed") {
+    return null;
+  }
+  switch (booking?.status) {
+    case "pending":
+      return "Pending bookings must be confirmed before marking as no-show.";
+    case "no_show":
+      return "Booking is already marked as no-show.";
+    case "checked_in":
+    case "checked_out":
+    case "cancelled":
+      return `${getBookingStatusLabel(booking.status)} bookings cannot be marked as no-show.`;
+    default:
+      return "Only confirmed bookings can be marked as no-show.";
+  }
+}
+
+/**
+ * Return true when a booking is eligible to be marked as no-show by the authorized scope.
+ */
+export function canMarkNoShowBooking(
+  booking: Partial<StaffBooking> | null | undefined,
+  scope?: OperationsRoleScope | null
+): boolean {
+  return getMarkNoShowBlockReason(booking, scope) === null;
+}
+
+/**
+ * Validate customer search text matching backend /api/customers bounds (max 120 characters).
+ */
+export function validateCustomerSearchQuery(
+  rawQuery: unknown
+): TextFieldValidationResult<string> {
+  if (rawQuery === null || rawQuery === undefined) {
+    return { valid: true, value: "", error: null };
+  }
+  if (typeof rawQuery !== "string") {
+    return {
+      valid: false,
+      value: "",
+      error: "Customer search query must be text.",
+    };
+  }
+  const cleaned = rawQuery.trim();
+  if (cleaned.length > MAX_CUSTOMER_SEARCH_LENGTH) {
+    return {
+      valid: false,
+      value: cleaned,
+      error: `Customer search query must not exceed ${MAX_CUSTOMER_SEARCH_LENGTH} characters.`,
+    };
+  }
+  return { valid: true, value: cleaned, error: null };
+}
+
+export type WalkInCustomerPayloadWithoutPassword = Omit<CreateCustomerPayload, "password">;
+
+export interface WalkInCustomerFieldErrors {
+  fullName?: string;
+  email?: string;
+  phone?: string;
+}
+
+export interface WalkInCustomerValidationResult {
+  valid: boolean;
+  error: string | null;
+  errors: WalkInCustomerFieldErrors;
+  payload: WalkInCustomerPayloadWithoutPassword | null;
+}
+
+/**
+ * Validate staff-entered walk-in customer fields (full name, email, phone) matching backend rules
+ * without accepting, generating, or embedding any password field.
+ */
+export function validateWalkInCustomerInput(input: {
+  fullName: unknown;
+  email: unknown;
+  phone: unknown;
+  phoneCountry?: unknown;
+}): WalkInCustomerValidationResult {
+  const errors: WalkInCustomerFieldErrors = {};
+
+  const nameCheck = validateContactFullName(typeof input.fullName === "string" ? input.fullName : "");
+  if (nameCheck.error) {
+    errors.fullName = nameCheck.error;
+  }
+
+  const emailCheck = validateContactEmail(typeof input.email === "string" ? input.email : "");
+  if (emailCheck.error) {
+    errors.email = emailCheck.error;
+  }
+
+  const normalizedCountry = normalizePhoneCountryCode(input.phoneCountry);
+  const phoneCheck = validateContactPhone(
+    typeof input.phone === "string" ? input.phone : "",
+    typeof input.phoneCountry === "string" && input.phoneCountry.trim()
+      ? input.phoneCountry
+      : undefined
+  );
+  if (phoneCheck.error) {
+    errors.phone = phoneCheck.error;
+  }
+
+  const firstError = errors.fullName ?? errors.email ?? errors.phone ?? null;
+  if (firstError !== null) {
+    return {
+      valid: false,
+      error: firstError,
+      errors,
+      payload: null,
+    };
+  }
+
+  const payload: WalkInCustomerPayloadWithoutPassword = {
+    full_name: nameCheck.value,
+    email: emailCheck.value,
+    phone: phoneCheck.value,
+  };
+  if (normalizedCountry) {
+    payload.phone_country = normalizedCountry;
+  }
+
+  return {
+    valid: true,
+    error: null,
+    errors: {},
+    payload,
+  };
+}
+
+export interface StaffBookingSearchValidationResult {
+  valid: boolean;
+  error: string | null;
+  q: string;
+  bookingReference: string;
+  checkInFrom: string;
+  checkInTo: string;
+}
+
+/**
+ * Validate staff booking filter/search inputs against /api/bookings bounds and date rules.
+ */
+export function validateStaffBookingSearchInput(params: {
+  q?: unknown;
+  bookingReference?: unknown;
+  checkInFrom?: string | null;
+  checkInTo?: string | null;
+}): StaffBookingSearchValidationResult {
+  let q = "";
+  if (params.q !== null && params.q !== undefined) {
+    if (typeof params.q !== "string") {
+      return {
+        valid: false,
+        error: "Booking search text must be text.",
+        q: "",
+        bookingReference: "",
+        checkInFrom: "",
+        checkInTo: "",
+      };
+    }
+    q = params.q.trim();
+    if (q.length > MAX_BOOKING_SEARCH_LENGTH) {
+      return {
+        valid: false,
+        error: `Booking search text must not exceed ${MAX_BOOKING_SEARCH_LENGTH} characters.`,
+        q,
+        bookingReference: "",
+        checkInFrom: "",
+        checkInTo: "",
+      };
+    }
+  }
+
+  let bookingReference = "";
+  if (params.bookingReference !== null && params.bookingReference !== undefined) {
+    if (typeof params.bookingReference !== "string") {
+      return {
+        valid: false,
+        error: "Booking reference must be text.",
+        q,
+        bookingReference: "",
+        checkInFrom: "",
+        checkInTo: "",
+      };
+    }
+    bookingReference = params.bookingReference.trim();
+    if (bookingReference.length > MAX_BOOKING_REFERENCE_LENGTH) {
+      return {
+        valid: false,
+        error: `Booking reference must not exceed ${MAX_BOOKING_REFERENCE_LENGTH} characters.`,
+        q,
+        bookingReference,
+        checkInFrom: "",
+        checkInTo: "",
+      };
+    }
+  }
+
+  const checkInFrom = (params.checkInFrom ?? "").trim();
+  const checkInTo = (params.checkInTo ?? "").trim();
+  const dateRange = validatePropertyDateRange(checkInFrom, checkInTo);
+  if (!dateRange.valid) {
+    return {
+      valid: false,
+      error: dateRange.error,
+      q,
+      bookingReference,
+      checkInFrom,
+      checkInTo,
+    };
+  }
+
+  return {
+    valid: true,
+    error: null,
+    q,
+    bookingReference,
+    checkInFrom,
+    checkInTo,
+  };
+}
+
+/**
+ * Validate optional special-requests text (trimmed; blank collapses to null).
+ */
+export function validateSpecialRequests(
+  rawSpecialRequests: unknown
+): TextFieldValidationResult<string | null> {
+  if (rawSpecialRequests === null || rawSpecialRequests === undefined) {
+    return { valid: true, value: null, error: null };
+  }
+  if (typeof rawSpecialRequests !== "string") {
+    return {
+      valid: false,
+      value: null,
+      error: "Special requests must be text.",
+    };
+  }
+  const cleaned = rawSpecialRequests.trim();
+  if (!cleaned) {
+    return { valid: true, value: null, error: null };
+  }
+  if (cleaned.length > MAX_SPECIAL_REQUESTS_LENGTH) {
+    return {
+      valid: false,
+      value: null,
+      error: `Special requests must not exceed ${MAX_SPECIAL_REQUESTS_LENGTH} characters.`,
+    };
+  }
+  return { valid: true, value: cleaned, error: null };
+}
+
+export interface StaffAvailabilitySearchValidationResult {
+  valid: boolean;
+  error: string | null;
+  params: StaffAvailabilityParams | null;
+}
+
+function validatePropertyScheduleAndGuests(params: {
+  bookingType: BookingType;
+  checkInLocal: string;
+  checkOutLocal: string;
+  guestCountInput: string;
+  minBookingHours?: number;
+  maxOccupancy?: number;
+}) {
+  const normalizedCheckIn = propertyDateTimeLocalToIsoUtc(params.checkInLocal);
+  const normalizedCheckOut = propertyDateTimeLocalToIsoUtc(params.checkOutLocal);
+  const availabilityValidation = validateAvailabilityInput({
+    bookingType: params.bookingType,
+    checkInLocal: normalizedCheckIn ?? "",
+    checkOutLocal: normalizedCheckOut ?? "",
+    guestCountInput: params.guestCountInput,
+    minBookingHours: params.minBookingHours,
+    maxOccupancy: params.maxOccupancy,
+  });
+  if (!availabilityValidation.ok) {
+    return availabilityValidation;
+  }
+  return {
+    ...availabilityValidation,
+    checkInIso: normalizedCheckIn ?? availabilityValidation.checkInIso,
+    checkOutIso: normalizedCheckOut ?? availabilityValidation.checkOutIso,
+  };
+}
+
+/**
+ * Validate staff room availability lookup inputs before calling GET /api/rooms/availability.
+ */
+export function validateStaffAvailabilitySearchInput(input: {
+  scope: OperationsRoleScope | null | undefined;
+  branchId?: unknown;
+  bookingType: unknown;
+  checkInLocal: string;
+  checkOutLocal: string;
+  guestCountInput: unknown;
+  categoryId?: unknown;
+  roomId?: unknown;
+  isAc?: boolean | null;
+  excludeBookingId?: unknown;
+  minBookingHours?: number;
+  maxOccupancy?: number;
+  requireBranchForOwner?: boolean;
+}): StaffAvailabilitySearchValidationResult {
+  const branchScope = resolveBranchScopeForBookingInput(input.scope, input.branchId, {
+    requireBranchId: input.requireBranchForOwner ?? false,
+    actionLabel: "search room availability",
+  });
+  if (!branchScope.valid) {
+    return { valid: false, error: branchScope.error, params: null };
+  }
+
+  if (!isSupportedBookingType(input.bookingType)) {
+    return {
+      valid: false,
+      error: "Booking type must be either hourly or full_day.",
+      params: null,
+    };
+  }
+
+  const slotValidation = validatePropertyScheduleAndGuests({
+    bookingType: input.bookingType,
+    checkInLocal: input.checkInLocal,
+    checkOutLocal: input.checkOutLocal,
+    guestCountInput: normalizeGuestCountInput(input.guestCountInput),
+    minBookingHours: input.minBookingHours,
+    maxOccupancy: input.maxOccupancy,
+  });
+  if (!slotValidation.ok) {
+    return { valid: false, error: slotValidation.error, params: null };
+  }
+
+  let parsedCategoryId: number | null = null;
+  if (
+    input.categoryId !== null &&
+    input.categoryId !== undefined &&
+    !(typeof input.categoryId === "string" && input.categoryId.trim() === "")
+  ) {
+    parsedCategoryId = parsePositiveIntegerId(input.categoryId);
+    if (parsedCategoryId === null) {
+      return { valid: false, error: "Category filter must be a valid category.", params: null };
+    }
+  }
+
+  let parsedRoomId: number | null = null;
+  if (
+    input.roomId !== null &&
+    input.roomId !== undefined &&
+    !(typeof input.roomId === "string" && input.roomId.trim() === "")
+  ) {
+    parsedRoomId = parsePositiveIntegerId(input.roomId);
+    if (parsedRoomId === null) {
+      return { valid: false, error: "Room filter must be a valid room.", params: null };
+    }
+  }
+
+  let parsedExcludeBookingId: number | null = null;
+  if (
+    input.excludeBookingId !== null &&
+    input.excludeBookingId !== undefined &&
+    !(typeof input.excludeBookingId === "string" && input.excludeBookingId.trim() === "")
+  ) {
+    parsedExcludeBookingId = parsePositiveIntegerId(input.excludeBookingId);
+    if (parsedExcludeBookingId === null) {
+      return { valid: false, error: "Excluded booking identifier is invalid.", params: null };
+    }
+  }
+
+  return {
+    valid: true,
+    error: null,
+    params: {
+      branch_id: branchScope.branchId,
+      category_id: parsedCategoryId,
+      room_id: parsedRoomId,
+      booking_type: input.bookingType,
+      check_in_at: slotValidation.checkInIso,
+      check_out_at: slotValidation.checkOutIso,
+      guest_count: slotValidation.guestCount,
+      is_ac: input.isAc ?? null,
+      exclude_booking_id: parsedExcludeBookingId,
+    },
+  };
+}
+
+export interface CreateStaffBookingBuildResult {
+  valid: boolean;
+  error: string | null;
+  payload: CreateBookingPayload | null;
+}
+
+function normalizeGuestCountInput(guestCount: unknown): string {
+  if (typeof guestCount === "number") {
+    return Number.isSafeInteger(guestCount) ? String(guestCount) : String(guestCount);
+  }
+  if (typeof guestCount === "string") {
+    return guestCount;
+  }
+  return "";
+}
+
+/**
+ * Validate staff booking creation fields and construct a strict POST /api/bookings payload.
+ * Never computes or includes unit_rate, total_amount, status, or password fields.
+ */
+export function buildCreateStaffBookingPayload(input: {
+  scope: OperationsRoleScope | null | undefined;
+  userId: unknown;
+  branchId: unknown;
+  roomId: unknown;
+  bookingType: unknown;
+  bookingSource: unknown;
+  checkInLocal: string;
+  checkOutLocal: string;
+  guestCount: unknown;
+  specialRequests?: unknown;
+  minBookingHours?: number;
+  maxOccupancy?: number;
+}): CreateStaffBookingBuildResult {
+  const branchScope = resolveBranchScopeForBookingInput(input.scope, input.branchId, {
+    requireBranchId: true,
+    actionLabel: "create a booking",
+  });
+  if (!branchScope.valid || branchScope.branchId === null) {
+    return {
+      valid: false,
+      error: branchScope.valid ? "Select a valid branch." : branchScope.error,
+      payload: null,
+    };
+  }
+
+  const parsedUserId = parsePositiveIntegerId(input.userId);
+  if (parsedUserId === null) {
+    return {
+      valid: false,
+      error: "Select an existing customer or create a walk-in guest profile first.",
+      payload: null,
+    };
+  }
+
+  const parsedRoomId = parsePositiveIntegerId(input.roomId);
+  if (parsedRoomId === null) {
+    return {
+      valid: false,
+      error: "Select an available room for the requested stay window.",
+      payload: null,
+    };
+  }
+
+  if (input.bookingSource !== "offline" && input.bookingSource !== "walk_in") {
+    return {
+      valid: false,
+      error: "Staff booking source must be either offline or walk_in.",
+      payload: null,
+    };
+  }
+
+  if (!isSupportedBookingType(input.bookingType)) {
+    return {
+      valid: false,
+      error: "Booking type must be either hourly or full_day.",
+      payload: null,
+    };
+  }
+
+  const slotValidation = validatePropertyScheduleAndGuests({
+    bookingType: input.bookingType,
+    checkInLocal: input.checkInLocal,
+    checkOutLocal: input.checkOutLocal,
+    guestCountInput: normalizeGuestCountInput(input.guestCount),
+    minBookingHours: input.minBookingHours,
+    maxOccupancy: input.maxOccupancy,
+  });
+  if (!slotValidation.ok) {
+    return {
+      valid: false,
+      error: slotValidation.error,
+      payload: null,
+    };
+  }
+
+  const specialRequestsValidation = validateSpecialRequests(input.specialRequests);
+  if (!specialRequestsValidation.valid) {
+    return {
+      valid: false,
+      error: specialRequestsValidation.error,
+      payload: null,
+    };
+  }
+
+  const payload: CreateBookingPayload = {
+    user_id: parsedUserId,
+    branch_id: branchScope.branchId,
+    room_id: parsedRoomId,
+    booking_type: input.bookingType,
+    booking_source: input.bookingSource,
+    check_in_at: slotValidation.checkInIso,
+    check_out_at: slotValidation.checkOutIso,
+    guest_count: slotValidation.guestCount,
+  };
+
+  if (specialRequestsValidation.value !== null) {
+    payload.special_requests = specialRequestsValidation.value;
+  }
+
+  return {
+    valid: true,
+    error: null,
+    payload,
+  };
+}
+
+export interface BookingEditFieldErrors {
+  guestCount?: string;
+  specialRequests?: string;
+}
+
+export interface UpdateStaffBookingBuildResult {
+  valid: boolean;
+  error: string | null;
+  fieldErrors: BookingEditFieldErrors;
+  hasChanges: boolean;
+  payload: UpdateBookingPayload | null;
+}
+
+/**
+ * Validate editable booking fields (guest count and special requests) for pending/confirmed
+ * reservations and build PUT /api/bookings/<id>.
+ * Stay duration, check-in/check-out schedule, stay option, and immutable fields are excluded.
+ */
+export function buildUpdateStaffBookingPayload(input: {
+  booking: StaffBooking | null | undefined;
+  scope: OperationsRoleScope | null | undefined;
+  guestCount: unknown;
+  specialRequests?: unknown;
+  maxOccupancy?: number;
+}): UpdateStaffBookingBuildResult {
+  const editBlock = getEditBookingBlockReason(input.booking, input.scope);
+  if (editBlock || !input.booking) {
+    return {
+      valid: false,
+      error: editBlock ?? "Booking details are unavailable.",
+      fieldErrors: {},
+      hasChanges: false,
+      payload: null,
+    };
+  }
+
+  const fieldErrors: BookingEditFieldErrors = {};
+
+  const normalizedGuestStr = normalizeGuestCountInput(input.guestCount).trim();
+  const parsedGuestCount = Number(normalizedGuestStr);
+  const maxAllowedGuests =
+    input.maxOccupancy !== undefined && input.maxOccupancy > 0 ? input.maxOccupancy : 4;
+  if (!normalizedGuestStr || !Number.isInteger(parsedGuestCount) || parsedGuestCount < 1) {
+    fieldErrors.guestCount = "Guest count must be a whole number of at least 1.";
+  } else if (parsedGuestCount > maxAllowedGuests) {
+    fieldErrors.guestCount = `Guest count cannot exceed room capacity (${maxAllowedGuests} guest${maxAllowedGuests === 1 ? "" : "s"}).`;
+  }
+
+  const specialRequestsValidation = validateSpecialRequests(input.specialRequests);
+  if (!specialRequestsValidation.valid && specialRequestsValidation.error) {
+    fieldErrors.specialRequests = specialRequestsValidation.error;
+  }
+
+  const firstFieldError = fieldErrors.guestCount ?? fieldErrors.specialRequests ?? null;
+  if (firstFieldError) {
+    return {
+      valid: false,
+      error: firstFieldError,
+      fieldErrors,
+      hasChanges: false,
+      payload: null,
+    };
+  }
+
+  const existingSpecialRequests = input.booking.special_requests?.trim() || null;
+  const hasChanges =
+    parsedGuestCount !== input.booking.guest_count ||
+    specialRequestsValidation.value !== existingSpecialRequests;
+
+  const payload: UpdateBookingPayload = {
+    guest_count: parsedGuestCount,
+    special_requests: specialRequestsValidation.value,
+  };
+
+  return {
+    valid: true,
+    error: null,
+    fieldErrors: {},
+    hasChanges,
+    payload,
+  };
+}
+
+/**
+ * Safely extract selectable available rooms from a GET /api/rooms/availability payload,
+ * optionally verifying every room matches an expected branch scope.
+ */
+export function extractSelectableAvailableRooms(
+  response: PublicAvailabilityResponse | null | undefined,
+  options?: { branchId?: number | null }
+): PublicAvailableRoom[] {
+  if (!response || typeof response !== "object" || !Array.isArray(response.available_rooms)) {
+    return [];
+  }
+
+  const targetBranchId = normalizePositiveBranchId(options?.branchId);
+  return response.available_rooms.filter((room) => {
+    if (!room || typeof room !== "object") {
+      return false;
+    }
+    if (typeof room.id !== "number" || !Number.isSafeInteger(room.id) || room.id < 1) {
+      return false;
+    }
+    if (targetBranchId !== null && room.branch_id !== targetBranchId) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export interface AvailableRoomEstimateSummary {
+  roomId: number;
+  bookingType: BookingType | null;
+  durationUnits: number | null;
+  durationLabel: string;
+  unitRate: number | null;
+  unitRateFormatted: string;
+  estimatedTotal: number | null;
+  estimatedTotalFormatted: string;
+  isEstimate: true;
+  authoritativeNote: string;
+}
+
+/**
+ * Return true when an available room has valid pricing configured for the requested stay type.
+ */
+export function isAvailableRoomPricedForBookingType(
+  room: PublicAvailableRoom | null | undefined,
+  bookingType: BookingType
+): boolean {
+  if (!room || typeof room !== "object") {
+    return false;
+  }
+  const effectiveRate =
+    bookingType === "hourly" ? room.effective_hourly_rate : room.effective_full_day_rate;
+  if (typeof effectiveRate === "number" && Number.isFinite(effectiveRate) && effectiveRate >= 0) {
+    return true;
+  }
+  return (
+    room.booking_type === bookingType &&
+    typeof room.unit_rate === "number" &&
+    Number.isFinite(room.unit_rate) &&
+    room.unit_rate >= 0
+  );
+}
+
+/**
+ * Format server-returned availability estimate metadata for display without calculating
+ * authoritative booking totals on the client.
+ */
+export function formatAvailableRoomEstimateSummary(
+  room: PublicAvailableRoom | null | undefined,
+  fallbackBookingType?: BookingType | null
+): AvailableRoomEstimateSummary | null {
+  if (!room || typeof room !== "object" || typeof room.id !== "number") {
+    return null;
+  }
+
+  const bookingType = isSupportedBookingType(room.booking_type)
+    ? room.booking_type
+    : isSupportedBookingType(fallbackBookingType)
+      ? fallbackBookingType
+      : null;
+
+  const durationUnits =
+    typeof room.duration_units === "number" &&
+    Number.isSafeInteger(room.duration_units) &&
+    room.duration_units >= 1
+      ? room.duration_units
+      : null;
+
+  const unitRate =
+    typeof room.unit_rate === "number" && Number.isFinite(room.unit_rate) && room.unit_rate >= 0
+      ? room.unit_rate
+      : null;
+
+  const estimatedTotal =
+    typeof room.estimated_total === "number" &&
+    Number.isFinite(room.estimated_total) &&
+    room.estimated_total >= 0
+      ? room.estimated_total
+      : null;
+
+  const durationLabel =
+    bookingType && durationUnits !== null
+      ? formatBookingDuration(bookingType, durationUnits)
+      : "—";
+
+  const rateSuffix = bookingType === "hourly" ? "/ hr" : bookingType === "full_day" ? "/ day" : "";
+  const unitRateFormatted =
+    unitRate !== null ? `${formatInr(unitRate)}${rateSuffix ? ` ${rateSuffix}` : ""}` : "—";
+
+  return {
+    roomId: room.id,
+    bookingType,
+    durationUnits,
+    durationLabel,
+    unitRate,
+    unitRateFormatted,
+    estimatedTotal,
+    estimatedTotalFormatted: estimatedTotal !== null ? formatInr(estimatedTotal) : "—",
+    isEstimate: true,
+    authoritativeNote: "Server estimate shown; final booking snapshot is computed on creation.",
+  };
+}
+
+export function formatNotificationTypeLabel(type: string | null | undefined): string {
+  switch (type) {
+    case "guest_booking_confirmed":
+      return "Online Booking";
+    case "late_payment_after_cancellation":
+      return "Late Payment Review";
+    case "partially_paid_no_show_review":
+      return "No-Show Review";
+    default:
+      return "Notification";
+  }
+}
+
+export function applyNotificationReadInList(
+  notifications: readonly DashboardNotificationRecord[],
+  updated: DashboardNotificationRecord
+): DashboardNotificationRecord[] {
+  return notifications.map((item) => (item.id === updated.id ? updated : item));
+}
+
+export type OperationalQueueTab = "arrivals" | "departures" | "pending" | "no_show";
+
+export interface OperationalQueueItem {
+  booking: StaffBooking;
+  isTodayArrival: boolean;
+  isOverdueDeparture: boolean;
+  isEligibleNoShow: boolean;
+}
+
+export interface OperationalQueuesPartition {
+  todayDateKey: string;
+  arrivals: OperationalQueueItem[];
+  departures: OperationalQueueItem[];
+  pending: OperationalQueueItem[];
+  noShow: OperationalQueueItem[];
+}
+
+/**
+ * Partition bookings into front-desk operational queues using Asia/Kolkata calendar boundaries:
+ * - arrivals: confirmed/pending bookings with check_in_at >= start of today IST, sorted earliest first
+ * - departures: checked_in bookings with check_out_at <= end of today IST (or overdue), sorted earliest first
+ * - pending: pending bookings requiring confirmation/action, sorted earliest check-in first
+ * - noShow: confirmed bookings already past check_in_at (eligible for no-show review) plus recent no_show bookings
+ */
+function parseTimestampMs(value: string | null | undefined): number {
+  if (!value) {
+    return Number.NaN;
+  }
+  return new Date(value).getTime();
+}
+
+export function partitionOperationalQueues(
+  bookings: readonly StaffBooking[],
+  referenceDate: Date = new Date()
+): OperationalQueuesPartition {
+  const todayDateKey = getPropertyCurrentDateKey(referenceDate);
+  const dayStartIso = `${todayDateKey}T00:00:00${PROPERTY_TIME_ZONE_OFFSET}`;
+  const dayEndIso = `${todayDateKey}T23:59:59.999${PROPERTY_TIME_ZONE_OFFSET}`;
+  const dayStartMs = new Date(dayStartIso).getTime();
+  const dayEndMs = new Date(dayEndIso).getTime();
+  const nowMs = referenceDate.getTime();
+
+  const arrivals: OperationalQueueItem[] = [];
+  const departures: OperationalQueueItem[] = [];
+  const pending: OperationalQueueItem[] = [];
+  const noShow: OperationalQueueItem[] = [];
+
+  for (const booking of bookings) {
+    const checkInMs = parseTimestampMs(booking.check_in_at);
+    const checkOutMs = parseTimestampMs(booking.check_out_at);
+    const validCheckIn = Number.isFinite(checkInMs);
+    const validCheckOut = Number.isFinite(checkOutMs);
+
+    const isTodayArrival = validCheckIn && checkInMs >= dayStartMs && checkInMs <= dayEndMs;
+    const isOverdueDeparture = booking.status === "checked_in" && validCheckOut && checkOutMs < nowMs;
+    const isEligibleNoShow = booking.status === "confirmed" && validCheckIn && checkInMs < nowMs;
+
+    if (
+      (booking.status === "confirmed" || booking.status === "pending") &&
+      validCheckIn &&
+      checkInMs >= dayStartMs
+    ) {
+      arrivals.push({ booking, isTodayArrival, isOverdueDeparture: false, isEligibleNoShow: false });
+    }
+
+    if (
+      booking.status === "checked_in" &&
+      validCheckOut &&
+      (checkOutMs <= dayEndMs || checkOutMs < nowMs)
+    ) {
+      departures.push({
+        booking,
+        isTodayArrival: false,
+        isOverdueDeparture,
+        isEligibleNoShow: false,
+      });
+    }
+
+    if (booking.status === "pending") {
+      pending.push({ booking, isTodayArrival, isOverdueDeparture: false, isEligibleNoShow: false });
+    }
+
+    if (booking.status === "no_show" || isEligibleNoShow) {
+      noShow.push({
+        booking,
+        isTodayArrival: false,
+        isOverdueDeparture: false,
+        isEligibleNoShow,
+      });
+    }
+  }
+
+  arrivals.sort(
+    (a, b) =>
+      (parseTimestampMs(a.booking.check_in_at) || 0) -
+      (parseTimestampMs(b.booking.check_in_at) || 0)
+  );
+  departures.sort(
+    (a, b) =>
+      (parseTimestampMs(a.booking.check_out_at) || 0) -
+      (parseTimestampMs(b.booking.check_out_at) || 0)
+  );
+  pending.sort(
+    (a, b) =>
+      (parseTimestampMs(a.booking.check_in_at) || 0) -
+      (parseTimestampMs(b.booking.check_in_at) || 0)
+  );
+  noShow.sort((a, b) => {
+    if (a.isEligibleNoShow !== b.isEligibleNoShow) {
+      return a.isEligibleNoShow ? -1 : 1;
+    }
+    return (
+      (parseTimestampMs(b.booking.check_in_at) || 0) -
+      (parseTimestampMs(a.booking.check_in_at) || 0)
+    );
+  });
+
+  return {
+    todayDateKey,
+    arrivals,
+    departures,
+    pending,
+    noShow,
   };
 }

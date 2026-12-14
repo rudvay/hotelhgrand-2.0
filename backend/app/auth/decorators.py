@@ -1,7 +1,7 @@
 from functools import wraps
 
 from flask import g, jsonify
-from flask_jwt_extended import get_jwt_identity, verify_jwt_in_request
+from flask_jwt_extended import get_jwt, get_jwt_identity, verify_jwt_in_request
 
 from app.extensions import db
 from app.models.user import User
@@ -36,6 +36,22 @@ def load_authenticated_user() -> tuple[User | None, tuple | None]:
             "account_inactive",
             "User account is inactive.",
             403,
+        )
+
+    jwt_data = get_jwt()
+    token_version = getattr(user, "token_version", 1) or 1
+    claim_version = jwt_data.get("tv")
+    if token_version > 1 and claim_version != token_version:
+        return None, _error_response(
+            "token_revoked",
+            "Authentication session has been invalidated. Please sign in again.",
+            401,
+        )
+    if claim_version is not None and claim_version != token_version:
+        return None, _error_response(
+            "token_revoked",
+            "Authentication session has been invalidated. Please sign in again.",
+            401,
         )
 
     if user.role == "branch_manager" and user.branch_id is None:

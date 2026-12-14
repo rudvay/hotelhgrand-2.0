@@ -116,15 +116,44 @@ class Booking(TimestampMixin, db.Model):
     unit_rate = db.Column(
         db.Numeric(10, 2),
         nullable=False,
-        comment="Snapshot of the agreed hourly or full-day rate at booking time.",
+        comment="Snapshot of the agreed hourly, full-day, or package base rate at booking time.",
     )
     total_amount = db.Column(
         db.Numeric(10, 2),
         nullable=False,
         comment="Snapshot of the agreed total booking amount at booking time.",
     )
+    pricing_rule_id = db.Column(
+        db.Integer,
+        db.ForeignKey("branch_pricing_rules.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    pricing_mode = db.Column(
+        db.String(24),
+        nullable=False,
+        default="hourly",
+        server_default="hourly",
+    )
+    base_package_price = db.Column(db.Numeric(10, 2), nullable=True)
+    extra_person_count = db.Column(
+        db.Integer,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+    )
+    extra_person_fee_total = db.Column(
+        db.Numeric(10, 2),
+        nullable=False,
+        default=Decimal("0.00"),
+        server_default=text("0.00"),
+    )
+    pricing_snapshot = db.Column(db.JSON, nullable=True)
     special_requests = db.Column(db.Text, nullable=True)
     cancellation_reason = db.Column(db.Text, nullable=True)
+    guest_name = db.Column(db.String(120), nullable=True)
+    guest_email = db.Column(db.String(255), nullable=True)
+    guest_phone = db.Column(db.String(20), nullable=True)
 
     branch = db.relationship(
         "Branch",
@@ -148,6 +177,25 @@ class Booking(TimestampMixin, db.Model):
         "Payment",
         back_populates="booking",
         foreign_keys="Payment.booking_id",
+        lazy="select",
+    )
+    payment_attempts = db.relationship(
+        "PaymentAttempt",
+        back_populates="booking",
+        foreign_keys="PaymentAttempt.booking_id",
+        lazy="select",
+    )
+    notifications = db.relationship(
+        "DashboardNotification",
+        back_populates="booking",
+        foreign_keys="DashboardNotification.booking_id",
+        lazy="select",
+    )
+    idempotency_record = db.relationship(
+        "BookingIdempotencyRecord",
+        back_populates="booking",
+        foreign_keys="BookingIdempotencyRecord.booking_id",
+        uselist=False,
         lazy="select",
     )
 

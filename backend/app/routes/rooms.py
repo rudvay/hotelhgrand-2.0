@@ -16,6 +16,7 @@ from app.extensions import db
 from app.models import Booking, Branch, ROOM_STATUSES, Room, RoomCategory
 from app.models.room import normalize_amenities
 from app.routes.helpers import (
+    enforce_operations_read_rate_limit,
     get_json_body,
     json_error,
     parse_bool,
@@ -23,6 +24,7 @@ from app.routes.helpers import (
     parse_optional_bool_query,
     parse_optional_non_negative_decimal,
     resolve_authorized_branch,
+    to_optional_money_float,
 )
 from app.services.availability import (
     compute_duration_and_pricing,
@@ -81,8 +83,8 @@ def serialize_room(room: Room) -> dict:
             "id": room.category.id,
             "name": room.category.name,
             "description": room.category.description,
-            "base_hourly_rate": float(room.category.base_hourly_rate),
-            "base_full_day_rate": float(room.category.base_full_day_rate),
+            "base_hourly_rate": to_optional_money_float(room.category.base_hourly_rate),
+            "base_full_day_rate": to_optional_money_float(room.category.base_full_day_rate),
             "max_occupancy": room.category.max_occupancy,
             "min_booking_hours": room.category.min_booking_hours,
         }
@@ -99,8 +101,12 @@ def serialize_room(room: Room) -> dict:
 def _parse_amenities_field(raw_amenities) -> tuple[list[str] | None, tuple | None]:
     try:
         return normalize_amenities(raw_amenities), None
-    except ValueError as exc:
-        return None, json_error("validation_error", str(exc), 400)
+    except ValueError:
+        return None, json_error(
+            "validation_error",
+            "amenities must be a list of short text labels.",
+            400,
+        )
 
 
 def _parse_room_inventory_overrides(
@@ -219,8 +225,8 @@ def _serialize_available_room(
         data["category"] = {
             "id": room.category.id,
             "name": room.category.name,
-            "base_hourly_rate": float(room.category.base_hourly_rate),
-            "base_full_day_rate": float(room.category.base_full_day_rate),
+            "base_hourly_rate": to_optional_money_float(room.category.base_hourly_rate),
+            "base_full_day_rate": to_optional_money_float(room.category.base_full_day_rate),
             "max_occupancy": room.category.max_occupancy,
             "min_booking_hours": room.category.min_booking_hours,
         }
@@ -244,6 +250,9 @@ def _serialize_available_room(
 def get_room_availability():
     """Return bookable rooms free of overlapping confirmed/checked_in bookings in [check_in_at, check_out_at)."""
     user = get_current_user()
+    limit_err = enforce_operations_read_rate_limit("availability", user_id=user.id)
+    if limit_err is not None:
+        return limit_err
     raw_branch_id = request.args.get("branch_id")
     scoped_branch_id = None
 
@@ -347,6 +356,24 @@ def get_room_availability():
     if ac_err is not None:
         return ac_err
 
+    exclude_booking_id, ex_err = parse_int(
+        request.args.get("exclude_booking_id"),
+        "exclude_booking_id",
+        required=False,
+        minimum=1,
+    )
+    if ex_err is not None:
+        return ex_err
+
+    if exclude_booking_id is not None:
+        excluded_booking = db.session.get(Booking, exclude_booking_id)
+        if excluded_booking is None:
+            return json_error("not_found", "Booking to exclude was not found.", 404)
+        if user.role == "branch_manager" and excluded_booking.branch_id != user.branch_id:
+            return json_error("forbidden", "You do not have access to this branch.", 403)
+        if user.role == "customer" and excluded_booking.user_id != user.id:
+            return json_error("forbidden", "You do not have access to this booking.", 403)
+
     available_rooms = find_available_rooms(
         check_in_at,
         check_out_at,
@@ -357,6 +384,7 @@ def get_room_availability():
         duration_units=duration_units,
         guest_count=guest_count,
         is_ac=is_ac_filter,
+        exclude_booking_id=exclude_booking_id,
     )
 
     return (
@@ -380,6 +408,113 @@ def get_room_availability():
         ),
         200,
     )
+
+
+@rooms_bp.route("/inventory-summary", methods=["GET"])
+@roles_required("owner", "branch_manager")
+def get_room_inventory_summary():
+    """Return dynamic per-branch and per-category AC / Non-AC room inventory counts."""
+    user = get_current_user()
+    limit_err = enforce_operations_read_rate_limit("inventory_summary", user_id=user.id)
+    if limit_err is not None:
+        return limit_err
+    branch, branch_err = resolve_authorized_branch(
+        request.args.get("branch_id"),
+        user,
+        required_for_owner=False,
+        allow_inactive_for_owner=True,
+    )
+    if branch_err is not None:
+        return branch_err
+
+    cat_stmt = (
+        db.select(RoomCategory)
+        .join(Branch, RoomCategory.branch_id == Branch.id)
+        .options(selectinload(RoomCategory.branch))
+        .order_by(Branch.id.asc(), RoomCategory.id.asc())
+    )
+    room_stmt = (
+        db.select(Room)
+        .options(selectinload(Room.branch), selectinload(Room.category))
+        .order_by(Room.branch_id.asc(), Room.category_id.asc(), Room.id.asc())
+    )
+    if branch is not None:
+        cat_stmt = cat_stmt.where(RoomCategory.branch_id == branch.id)
+        room_stmt = room_stmt.where(Room.branch_id == branch.id)
+
+    categories = db.session.execute(cat_stmt).scalars().all()
+    rooms = db.session.execute(room_stmt).scalars().all()
+
+    buckets: dict[tuple[int, int], dict] = {}
+    for cat in categories:
+        buckets[(cat.branch_id, cat.id)] = {
+            "branch_id": cat.branch_id,
+            "branch_name": cat.branch.name if cat.branch else None,
+            "category_id": cat.id,
+            "category_name": cat.name,
+            "is_category_active": bool(cat.is_active),
+            "active_rooms_total": 0,
+            "inactive_rooms_total": 0,
+            "active_ac_rooms": 0,
+            "active_non_ac_rooms": 0,
+            "available_ac_rooms": 0,
+            "available_non_ac_rooms": 0,
+            "occupied_ac_rooms": 0,
+            "occupied_non_ac_rooms": 0,
+            "cleaning_ac_rooms": 0,
+            "cleaning_non_ac_rooms": 0,
+            "maintenance_ac_rooms": 0,
+            "maintenance_non_ac_rooms": 0,
+            "out_of_service_ac_rooms": 0,
+            "out_of_service_non_ac_rooms": 0,
+        }
+
+    for room in rooms:
+        key = (room.branch_id, room.category_id)
+        if key not in buckets:
+            buckets[key] = {
+                "branch_id": room.branch_id,
+                "branch_name": room.branch.name if room.branch else None,
+                "category_id": room.category_id,
+                "category_name": room.category.name if room.category else None,
+                "is_category_active": bool(room.category.is_active) if room.category else True,
+                "active_rooms_total": 0,
+                "inactive_rooms_total": 0,
+                "active_ac_rooms": 0,
+                "active_non_ac_rooms": 0,
+                "available_ac_rooms": 0,
+                "available_non_ac_rooms": 0,
+                "occupied_ac_rooms": 0,
+                "occupied_non_ac_rooms": 0,
+                "cleaning_ac_rooms": 0,
+                "cleaning_non_ac_rooms": 0,
+                "maintenance_ac_rooms": 0,
+                "maintenance_non_ac_rooms": 0,
+                "out_of_service_ac_rooms": 0,
+                "out_of_service_non_ac_rooms": 0,
+            }
+        bucket = buckets[key]
+        if not room.is_active:
+            bucket["inactive_rooms_total"] += 1
+            continue
+
+        bucket["active_rooms_total"] += 1
+        ac_suffix = "ac_rooms" if room.is_ac else "non_ac_rooms"
+        bucket[f"active_{ac_suffix}"] += 1
+        status_key = f"{room.status}_{ac_suffix}"
+        if status_key in bucket:
+            bucket[status_key] += 1
+
+    items = list(buckets.values())
+    totals = {
+        "active_rooms": sum(i["active_rooms_total"] for i in items),
+        "inactive_rooms": sum(i["inactive_rooms_total"] for i in items),
+        "active_ac_rooms": sum(i["active_ac_rooms"] for i in items),
+        "active_non_ac_rooms": sum(i["active_non_ac_rooms"] for i in items),
+        "available_ac_rooms": sum(i["available_ac_rooms"] for i in items),
+        "available_non_ac_rooms": sum(i["available_non_ac_rooms"] for i in items),
+    }
+    return jsonify({"summary": items, "totals": totals}), 200
 
 
 @rooms_bp.route("", methods=["GET"])
@@ -556,9 +691,10 @@ def create_room():
     try:
         db.session.add(room)
         db.session.commit()
-    except ValueError as exc:
+    except ValueError:
         db.session.rollback()
-        return json_error("validation_error", str(exc), 400)
+        current_app.logger.warning("Validation error saving room")
+        return json_error("validation_error", "Provided room details are invalid.", 400)
     except IntegrityError:
         db.session.rollback()
         return json_error(
@@ -669,7 +805,8 @@ def update_room(room_id: int):
         return inv_err
 
     try:
-        # Lock Room row first (Room -> Booking order) before validating booking consistency
+        # End prior read snapshot and lock Room row first (Room -> Booking order)
+        db.session.rollback()
         room = lock_room_for_update(room_id)
         if room is None:
             db.session.rollback()
@@ -714,7 +851,7 @@ def update_room(room_id: int):
             room.id,
             target_status,
             target_is_active,
-            lock_rows=True,
+            lock_rows=False,
         )
         if conflict_err is not None:
             db.session.rollback()
@@ -730,9 +867,10 @@ def update_room(room_id: int):
             setattr(room, field_name, field_value)
 
         db.session.commit()
-    except ValueError as exc:
+    except ValueError:
         db.session.rollback()
-        return json_error("validation_error", str(exc), 400)
+        current_app.logger.warning("Validation error saving room")
+        return json_error("validation_error", "Provided room details are invalid.", 400)
     except IntegrityError:
         db.session.rollback()
         return json_error(
@@ -786,6 +924,7 @@ def update_room_status(room_id: int):
         parsed_notes = notes.strip() if isinstance(notes, str) else None
 
     try:
+        db.session.rollback()
         room = lock_room_for_update(room_id)
         if room is None:
             db.session.rollback()
@@ -799,7 +938,7 @@ def update_room_status(room_id: int):
             room.id,
             status,
             room.is_active,
-            lock_rows=True,
+            lock_rows=False,
         )
         if conflict_err is not None:
             db.session.rollback()
@@ -810,9 +949,10 @@ def update_room_status(room_id: int):
             room.notes = parsed_notes
 
         db.session.commit()
-    except ValueError as exc:
+    except ValueError:
         db.session.rollback()
-        return json_error("validation_error", str(exc), 400)
+        current_app.logger.warning("Validation error saving room")
+        return json_error("validation_error", "Provided room details are invalid.", 400)
     except SQLAlchemyError:
         return _database_error_response("update_room_status")
 
@@ -840,6 +980,7 @@ def delete_room(room_id: int):
         return json_error("forbidden", "You do not have access to this branch.", 403)
 
     try:
+        db.session.rollback()
         room = lock_room_for_update(room_id)
         if room is None:
             db.session.rollback()
@@ -852,7 +993,6 @@ def delete_room(room_id: int):
         linked_booking = db.session.execute(
             db.select(Booking.id)
             .where(Booking.room_id == room.id)
-            .with_for_update()
             .limit(1)
         ).scalar_one_or_none()
         if linked_booking is not None:

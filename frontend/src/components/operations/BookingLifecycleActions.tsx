@@ -2,49 +2,79 @@ import {
   AlertTriangle,
   CalendarCheck2,
   CheckCircle2,
+  Edit3,
   LogIn,
   LogOut,
+  UserX,
   X,
+  XCircle,
 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import type {
-  BookingFinancialSummary,
   BookingSource,
   BookingType,
-  ExtendBookingPayload,
   RoomStatus,
   StaffBooking,
 } from "../../types/api";
 import {
+  canCancelBooking,
   canCheckInBooking,
   canCheckOutBooking,
+  canConfirmBooking,
+  canEditBooking,
+  canMarkNoShowBooking,
   formatBookingDateTime,
   formatBookingDuration,
   getBookingSourceLabel,
   getBookingStatusBadgeClass,
   getBookingStatusLabel,
   getBookingTypeLabel,
+  getCancelBookingBlockReason,
   getCheckInBlockReason,
   getCheckOutBlockReason,
+  getConfirmBookingBlockReason,
+  getEditBookingBlockReason,
+  getMarkNoShowBlockReason,
   getRoomStatusLabel,
 } from "../../utils/operations.ts";
 import { Button } from "../common/Button.tsx";
 import { EmptyState } from "../common/StateFeedback.tsx";
-import { BookingExtensionPanel } from "./BookingExtensionPanel.tsx";
 
-export type BookingLifecycleActionKind = "check_in" | "check_out";
+export type BookingLifecycleActionKind =
+  | "confirm"
+  | "check_in"
+  | "check_out"
+  | "cancel"
+  | "no_show";
 
 export const LIFECYCLE_PAYMENT_DISCLOSURE =
   "Check-in and check-out do not collect payments or settle outstanding balances. Record payments separately.";
+
+export const CONFIRMATION_SLOT_DISCLOSURE =
+  "Confirming a booking reserves this time slot without collecting payments. Record payments separately.";
+
+export const CANCELLATION_PAYMENT_DISCLOSURE =
+  "Cancellation does not automatically refund collected payments. Staff must review and process refunds separately in the Payments panel.";
+
+export const NO_SHOW_PAYMENT_DISCLOSURE =
+  "Marking a booking as no-show does not modify or refund existing payments. Staff must review and process refunds separately in the Payments panel.";
+
+export const MAX_CANCELLATION_REASON_LENGTH = 500;
+
+export function normalizeCancellationReason(rawReason: string): string | undefined {
+  const trimmed = rawReason.trim();
+  return trimmed ? trimmed : undefined;
+}
 
 export interface BookingLifecycleActionsProps {
   booking: StaffBooking | null;
   busyBookingId?: number | null;
   onCheckIn: (bookingId: number) => void | Promise<void>;
   onCheckOut: (bookingId: number) => void | Promise<void>;
-  onExtend?: (bookingId: number, payload: ExtendBookingPayload) => void | Promise<void>;
-  extensionFinancialSummary?: BookingFinancialSummary | null;
-  onDismissFinancialSummary?: () => void;
+  onConfirm?: (bookingId: number) => void | Promise<void>;
+  onEdit?: (booking: StaffBooking) => void;
+  onCancel?: (bookingId: number, cancellationReason?: string | null) => void | Promise<void>;
+  onMarkNoShow?: (bookingId: number) => void | Promise<void>;
   successMessage?: string | null;
   errorMessage?: string | null;
   onDismissSuccess?: () => void;
@@ -58,6 +88,8 @@ export interface BookingLifecycleActionsViewProps extends BookingLifecycleAction
   onRequestAction: (action: BookingLifecycleActionKind) => void;
   onConfirmAction: () => void;
   onCancelAction: () => void;
+  cancellationReason?: string;
+  onCancellationReasonChange?: (reason: string) => void;
 }
 
 function getRoomStatusBadgeClass(status: RoomStatus | string | null | undefined): string {
@@ -111,15 +143,90 @@ function formatRoomLabel(booking: StaffBooking): string {
   return roomNumber ? `Room ${roomNumber}` : `Room #${booking.room_id}`;
 }
 
+interface ActionDialogMeta {
+  eyebrow: string;
+  title: string;
+  warningTitle: string;
+  warningBody: string;
+  paymentNotice: string;
+  confirmLabel: string;
+  confirmVariant: "primary" | "gold" | "secondary";
+  confirmClassName?: string;
+}
+
+function getActionDialogMeta(
+  action: BookingLifecycleActionKind,
+  booking: StaffBooking
+): ActionDialogMeta {
+  const roomLabel = formatRoomLabel(booking);
+  const ref = booking.booking_reference;
+
+  switch (action) {
+    case "confirm":
+      return {
+        eyebrow: "Confirm Reservation",
+        title: `Confirm ${ref}?`,
+        warningTitle: `Reserves time slot on ${roomLabel}`,
+        warningBody: `Confirming transitions booking ${ref} from Pending to Confirmed and reserves the selected schedule slot on ${roomLabel}, blocking overlapping reservations.`,
+        paymentNotice: CONFIRMATION_SLOT_DISCLOSURE,
+        confirmLabel: "Confirm Reservation",
+        confirmVariant: "primary",
+      };
+    case "check_in":
+      return {
+        eyebrow: "Confirm Arrival",
+        title: `Check In ${ref}?`,
+        warningTitle: `${roomLabel} will become Occupied`,
+        warningBody: `Proceeding marks booking ${ref} as Checked In and updates ${roomLabel} operational status to Occupied.`,
+        paymentNotice: LIFECYCLE_PAYMENT_DISCLOSURE,
+        confirmLabel: "Confirm Check In",
+        confirmVariant: "primary",
+      };
+    case "check_out":
+      return {
+        eyebrow: "Confirm Departure",
+        title: `Check Out ${ref}?`,
+        warningTitle: `${roomLabel} will become Cleaning`,
+        warningBody: `Proceeding marks booking ${ref} as Checked Out and transitions ${roomLabel} operational status to Cleaning until housekeeping clears it.`,
+        paymentNotice: LIFECYCLE_PAYMENT_DISCLOSURE,
+        confirmLabel: "Confirm Check Out",
+        confirmVariant: "gold",
+      };
+    case "cancel":
+      return {
+        eyebrow: "Cancel Reservation",
+        title: `Cancel ${ref}?`,
+        warningTitle: `${roomLabel} booking slot will be released`,
+        warningBody: `Proceeding permanently marks booking ${ref} as Cancelled and releases its time-slot reservation on ${roomLabel}.`,
+        paymentNotice: CANCELLATION_PAYMENT_DISCLOSURE,
+        confirmLabel: "Confirm Cancellation",
+        confirmVariant: "secondary",
+        confirmClassName: "ops-btn-danger",
+      };
+    case "no_show":
+      return {
+        eyebrow: "Mark No-Show",
+        title: `Mark ${ref} as No-Show?`,
+        warningTitle: "Booking slot will no longer be blocking",
+        warningBody: `Proceeding marks booking ${ref} as No-Show. Its scheduled time slot on ${roomLabel} will no longer block new reservations.`,
+        paymentNotice: NO_SHOW_PAYMENT_DISCLOSURE,
+        confirmLabel: "Confirm No-Show",
+        confirmVariant: "secondary",
+        confirmClassName: "ops-btn-danger",
+      };
+  }
+}
+
 export function BookingLifecycleActionsView({
   idPrefix = "ops-booking-lifecycle",
   booking,
   busyBookingId = null,
   onCheckIn: _onCheckIn,
   onCheckOut: _onCheckOut,
-  onExtend,
-  extensionFinancialSummary = null,
-  onDismissFinancialSummary,
+  onConfirm: _onConfirm,
+  onEdit,
+  onCancel: _onCancel,
+  onMarkNoShow: _onMarkNoShow,
   successMessage = null,
   errorMessage = null,
   onDismissSuccess,
@@ -129,18 +236,34 @@ export function BookingLifecycleActionsView({
   onRequestAction,
   onConfirmAction,
   onCancelAction,
+  cancellationReason = "",
+  onCancellationReasonChange,
 }: BookingLifecycleActionsViewProps) {
   const headingId = `${idPrefix}-heading`;
   const confirmHeadingId = `${idPrefix}-confirm-heading`;
+  const cancelReasonId = `${idPrefix}-cancel-reason`;
 
   const isBusy = booking !== null && busyBookingId === booking.id;
+  const confirmAllowed = canConfirmBooking(booking);
+  const confirmBlockReason = getConfirmBookingBlockReason(booking);
+  const editAllowed = canEditBooking(booking);
+  const editBlockReason = getEditBookingBlockReason(booking);
   const checkInAllowed = canCheckInBooking(booking);
   const checkInBlockReason = getCheckInBlockReason(booking);
   const checkOutAllowed = canCheckOutBooking(booking);
   const checkOutBlockReason = getCheckOutBlockReason(booking);
+  const cancelAllowed = canCancelBooking(booking);
+  const cancelBlockReason = getCancelBookingBlockReason(booking);
+  const noShowAllowed = canMarkNoShowBooking(booking);
+  const noShowBlockReason = getMarkNoShowBlockReason(booking);
 
+  const isPending = booking?.status === "pending";
   const isConfirmed = booking?.status === "confirmed";
   const isCheckedIn = booking?.status === "checked_in";
+  const isTerminalStatus = Boolean(booking && !isPending && !isConfirmed && !isCheckedIn);
+
+  const dialogMeta =
+    booking && pendingAction ? getActionDialogMeta(pendingAction, booking) : null;
 
   return (
     <section className="ops-section-card" aria-labelledby={headingId}>
@@ -151,8 +274,8 @@ export function BookingLifecycleActionsView({
             Reservation Check-In &amp; Check-Out
           </h2>
           <p className="ops-status-note">
-            Confirm guest arrivals and departures. Room operational status updates automatically on
-            check-in and check-out.
+            Confirm pending holds, adjust pre-arrival stays, check in or check out guests, cancel
+            reservations, or mark no-shows cleanly against authoritative backend status rules.
           </p>
         </div>
 
@@ -366,25 +489,51 @@ export function BookingLifecycleActionsView({
             </div>
           ) : null}
 
-          {!isConfirmed && !isCheckedIn ? (
+          {isTerminalStatus ? (
             <div className="avail-banner avail-banner-warning" role="status">
               <div className="avail-banner-title">
                 <AlertTriangle size={16} aria-hidden="true" />
                 <span>Lifecycle actions unavailable for {getBookingStatusLabel(booking.status)}</span>
               </div>
-              <span>{checkInBlockReason || checkOutBlockReason}</span>
+              <span>
+                {checkInBlockReason ||
+                  confirmBlockReason ||
+                  editBlockReason ||
+                  cancelBlockReason ||
+                  noShowBlockReason ||
+                  checkOutBlockReason}
+              </span>
             </div>
           ) : null}
 
           {/* Lifecycle Action Bar (strictly no booking-status select control) */}
-          {isConfirmed || isCheckedIn ? (
-            <div className="ops-inline-badges">
+          {isPending || isConfirmed || isCheckedIn ? (
+            <div className="ops-lifecycle-action-bar">
+              {isPending ? (
+                <Button
+                  variant="primary"
+                  size="md"
+                  disabled={isBusy || !confirmAllowed}
+                  aria-disabled={isBusy || !confirmAllowed}
+                  title={confirmBlockReason ?? undefined}
+                  onClick={() => {
+                    if (!isBusy && confirmAllowed) {
+                      onRequestAction("confirm");
+                    }
+                  }}
+                >
+                  <CheckCircle2 size={16} aria-hidden="true" />
+                  {isBusy ? "Processing..." : "Confirm Booking"}
+                </Button>
+              ) : null}
+
               {isConfirmed ? (
                 <Button
                   variant="primary"
                   size="md"
                   disabled={isBusy || !checkInAllowed}
                   aria-disabled={isBusy || !checkInAllowed}
+                  title={checkInBlockReason ?? undefined}
                   onClick={() => {
                     if (!isBusy && checkInAllowed) {
                       onRequestAction("check_in");
@@ -396,12 +545,68 @@ export function BookingLifecycleActionsView({
                 </Button>
               ) : null}
 
+              {isPending || isConfirmed ? (
+                <>
+                  <Button
+                    variant="secondary"
+                    size="md"
+                    disabled={isBusy || !editAllowed}
+                    aria-disabled={isBusy || !editAllowed}
+                    title={editBlockReason ?? undefined}
+                    onClick={() => {
+                      if (!isBusy && editAllowed && booking && onEdit) {
+                        onEdit(booking);
+                      }
+                    }}
+                  >
+                    <Edit3 size={16} aria-hidden="true" />
+                    Edit Details
+                  </Button>
+
+                  <Button
+                    variant="secondary"
+                    size="md"
+                    className="ops-btn-danger-outline"
+                    disabled={isBusy || !cancelAllowed}
+                    aria-disabled={isBusy || !cancelAllowed}
+                    title={cancelBlockReason ?? undefined}
+                    onClick={() => {
+                      if (!isBusy && cancelAllowed) {
+                        onRequestAction("cancel");
+                      }
+                    }}
+                  >
+                    <XCircle size={16} aria-hidden="true" />
+                    Cancel Booking
+                  </Button>
+                </>
+              ) : null}
+
+              {isConfirmed ? (
+                <Button
+                  variant="secondary"
+                  size="md"
+                  disabled={isBusy || !noShowAllowed}
+                  aria-disabled={isBusy || !noShowAllowed}
+                  title={noShowBlockReason ?? undefined}
+                  onClick={() => {
+                    if (!isBusy && noShowAllowed) {
+                      onRequestAction("no_show");
+                    }
+                  }}
+                >
+                  <UserX size={16} aria-hidden="true" />
+                  Mark No-Show
+                </Button>
+              ) : null}
+
               {isCheckedIn ? (
                 <Button
                   variant="gold"
                   size="md"
                   disabled={isBusy || !checkOutAllowed}
                   aria-disabled={isBusy || !checkOutAllowed}
+                  title={checkOutBlockReason ?? undefined}
                   onClick={() => {
                     if (!isBusy && checkOutAllowed) {
                       onRequestAction("check_out");
@@ -414,22 +619,11 @@ export function BookingLifecycleActionsView({
               ) : null}
             </div>
           ) : null}
-
-          {onExtend && isCheckedIn ? (
-            <BookingExtensionPanel
-              embedded
-              booking={booking}
-              busyBookingId={busyBookingId}
-              onExtend={onExtend}
-              financialSummary={extensionFinancialSummary}
-              onDismissFinancialSummary={onDismissFinancialSummary}
-            />
-          ) : null}
         </>
       )}
 
       {/* Confirmation Dialog */}
-      {booking && pendingAction ? (
+      {booking && pendingAction && dialogMeta ? (
         <div
           className="modal-backdrop"
           role="presentation"
@@ -447,13 +641,9 @@ export function BookingLifecycleActionsView({
           >
             <div className="modal-header">
               <div>
-                <span className="eyebrow">
-                  {pendingAction === "check_in" ? "Confirm Arrival" : "Confirm Departure"}
-                </span>
+                <span className="eyebrow">{dialogMeta.eyebrow}</span>
                 <h3 id={confirmHeadingId} style={{ marginTop: "4px" }}>
-                  {pendingAction === "check_in"
-                    ? `Check In ${booking.booking_reference}?`
-                    : `Check Out ${booking.booking_reference}?`}
+                  {dialogMeta.title}
                 </h3>
               </div>
               <button
@@ -482,21 +672,34 @@ export function BookingLifecycleActionsView({
               <div className="avail-banner avail-banner-warning">
                 <div className="avail-banner-title">
                   <AlertTriangle size={16} aria-hidden="true" />
-                  <span>
-                    {pendingAction === "check_in"
-                      ? `${formatRoomLabel(booking)} will become Occupied`
-                      : `${formatRoomLabel(booking)} will become Cleaning`}
-                  </span>
+                  <span>{dialogMeta.warningTitle}</span>
                 </div>
-                <p>
-                  {pendingAction === "check_in"
-                    ? `Proceeding marks booking ${booking.booking_reference} as Checked In and updates ${formatRoomLabel(booking)} operational status to Occupied.`
-                    : `Proceeding marks booking ${booking.booking_reference} as Checked Out and transitions ${formatRoomLabel(booking)} operational status to Cleaning until housekeeping clears it.`}
-                </p>
+                <p>{dialogMeta.warningBody}</p>
               </div>
 
+              {pendingAction === "cancel" ? (
+                <div className="field-group">
+                  <label htmlFor={cancelReasonId} className="field-label">
+                    Cancellation reason (optional)
+                  </label>
+                  <textarea
+                    id={cancelReasonId}
+                    className="textarea"
+                    rows={3}
+                    maxLength={MAX_CANCELLATION_REASON_LENGTH}
+                    disabled={isBusy}
+                    placeholder="Optional note for guest request or front-desk reference..."
+                    value={cancellationReason}
+                    onChange={(event) => onCancellationReasonChange?.(event.target.value)}
+                  />
+                  <span className="field-hint">
+                    Blank whitespace is omitted when sent to the server.
+                  </span>
+                </div>
+              ) : null}
+
               <div className="avail-banner" style={{ border: "1px solid var(--color-border)" }}>
-                <span>{LIFECYCLE_PAYMENT_DISCLOSURE}</span>
+                <span>{dialogMeta.paymentNotice}</span>
               </div>
 
               <div className="modal-footer">
@@ -504,11 +707,12 @@ export function BookingLifecycleActionsView({
                   Cancel
                 </Button>
                 <Button
-                  variant={pendingAction === "check_in" ? "primary" : "gold"}
+                  variant={dialogMeta.confirmVariant}
+                  className={dialogMeta.confirmClassName}
                   disabled={isBusy}
                   onClick={onConfirmAction}
                 >
-                  {pendingAction === "check_in" ? "Confirm Check In" : "Confirm Check Out"}
+                  {dialogMeta.confirmLabel}
                 </Button>
               </div>
             </div>
@@ -522,11 +726,13 @@ export function BookingLifecycleActionsView({
 export function BookingLifecycleActions(props: BookingLifecycleActionsProps) {
   const idPrefix = useId();
   const [pendingAction, setPendingAction] = useState<BookingLifecycleActionKind | null>(null);
-  const { booking, busyBookingId, onCheckIn, onCheckOut } = props;
+  const [cancellationReason, setCancellationReason] = useState<string>("");
+  const { booking, busyBookingId, onCheckIn, onCheckOut, onConfirm, onCancel, onMarkNoShow } = props;
   const isBusy = booking !== null && busyBookingId === booking.id;
 
   useEffect(() => {
     setPendingAction(null);
+    setCancellationReason("");
   }, [booking?.id, booking?.status]);
 
   useEffect(() => {
@@ -536,6 +742,7 @@ export function BookingLifecycleActions(props: BookingLifecycleActionsProps) {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !isBusy) {
         setPendingAction(null);
+        setCancellationReason("");
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -546,6 +753,9 @@ export function BookingLifecycleActions(props: BookingLifecycleActionsProps) {
     if (!booking || isBusy) {
       return;
     }
+    if (action === "cancel") {
+      setCancellationReason("");
+    }
     setPendingAction(action);
   }
 
@@ -554,6 +764,7 @@ export function BookingLifecycleActions(props: BookingLifecycleActionsProps) {
       return;
     }
     setPendingAction(null);
+    setCancellationReason("");
   }
 
   function handleConfirmAction() {
@@ -561,11 +772,32 @@ export function BookingLifecycleActions(props: BookingLifecycleActionsProps) {
       return;
     }
     const actionToRun = pendingAction;
+    const normalizedReason = normalizeCancellationReason(cancellationReason);
     setPendingAction(null);
-    if (actionToRun === "check_in") {
-      void onCheckIn(booking.id);
-    } else {
-      void onCheckOut(booking.id);
+    setCancellationReason("");
+
+    switch (actionToRun) {
+      case "confirm":
+        if (onConfirm) {
+          void onConfirm(booking.id);
+        }
+        break;
+      case "check_in":
+        void onCheckIn(booking.id);
+        break;
+      case "check_out":
+        void onCheckOut(booking.id);
+        break;
+      case "cancel":
+        if (onCancel) {
+          void onCancel(booking.id, normalizedReason);
+        }
+        break;
+      case "no_show":
+        if (onMarkNoShow) {
+          void onMarkNoShow(booking.id);
+        }
+        break;
     }
   }
 
@@ -577,6 +809,8 @@ export function BookingLifecycleActions(props: BookingLifecycleActionsProps) {
       onRequestAction={handleRequestAction}
       onConfirmAction={handleConfirmAction}
       onCancelAction={handleCancelAction}
+      cancellationReason={cancellationReason}
+      onCancellationReasonChange={setCancellationReason}
     />
   );
 }

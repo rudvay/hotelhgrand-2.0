@@ -10,8 +10,9 @@ from app.routes.helpers import (
     json_error,
     parse_bool,
     parse_int,
-    parse_non_negative_decimal,
+    parse_optional_non_negative_decimal,
     resolve_authorized_branch,
+    to_optional_money_float,
 )
 
 room_categories_bp = Blueprint("room_categories", __name__, url_prefix="/api/room-categories")
@@ -24,8 +25,8 @@ def serialize_room_category(category: RoomCategory) -> dict:
         "branch_id": category.branch_id,
         "name": category.name,
         "description": category.description,
-        "base_hourly_rate": float(category.base_hourly_rate),
-        "base_full_day_rate": float(category.base_full_day_rate),
+        "base_hourly_rate": to_optional_money_float(category.base_hourly_rate),
+        "base_full_day_rate": to_optional_money_float(category.base_full_day_rate),
         "max_occupancy": category.max_occupancy,
         "min_booking_hours": category.min_booking_hours,
         "is_active": category.is_active,
@@ -116,14 +117,14 @@ def create_room_category():
     if name_err is not None:
         return name_err
 
-    hourly_rate, hr_err = parse_non_negative_decimal(
+    hourly_rate, hr_err = parse_optional_non_negative_decimal(
         payload.get("base_hourly_rate"),
         "base_hourly_rate",
     )
     if hr_err is not None:
         return hr_err
 
-    full_day_rate, fd_err = parse_non_negative_decimal(
+    full_day_rate, fd_err = parse_optional_non_negative_decimal(
         payload.get("base_full_day_rate"),
         "base_full_day_rate",
     )
@@ -269,7 +270,7 @@ def update_room_category(category_id: int):
         category.description = desc.strip() if isinstance(desc, str) else None
 
     if "base_hourly_rate" in payload:
-        hourly_rate, hr_err = parse_non_negative_decimal(
+        hourly_rate, hr_err = parse_optional_non_negative_decimal(
             payload.get("base_hourly_rate"),
             "base_hourly_rate",
         )
@@ -278,7 +279,7 @@ def update_room_category(category_id: int):
         category.base_hourly_rate = hourly_rate
 
     if "base_full_day_rate" in payload:
-        full_day_rate, fd_err = parse_non_negative_decimal(
+        full_day_rate, fd_err = parse_optional_non_negative_decimal(
             payload.get("base_full_day_rate"),
             "base_full_day_rate",
         )

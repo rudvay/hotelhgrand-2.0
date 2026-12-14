@@ -1,23 +1,89 @@
+import { Clock, ShieldCheck } from "lucide-react";
 import { Link } from "react-router-dom";
+
+const PROPERTY_LINKS = [
+  { id: 1, name: "Hastinapuram" },
+  { id: 2, name: "Panjagutta" },
+  { id: 3, name: "Hayathnagar" },
+  { id: 4, name: "LB Nagar" },
+];
 
 export function Footer() {
   return (
     <footer className="site-footer">
-      <div className="container footer-inner">
-        <div>
-          <div style={{ fontWeight: 700, fontFamily: "var(--font-display)" }}>
-            HotelHGrand Hospitality
+      <div className="container">
+        <div className="site-footer-grid">
+          <div>
+            <Link to="/" className="brand-mark" style={{ marginBottom: "10px" }}>
+              <span className="brand-crest" aria-hidden="true">
+                HG
+              </span>
+              <span>
+                Hotel<span className="brand-wordmark-accent">HGrand</span>
+              </span>
+            </Link>
+            <p style={{ fontSize: "0.875rem", maxWidth: "36ch", marginTop: "8px" }}>
+              Contemporary urban hospitality offering transparent hourly and full-day stays across
+              Hyderabad.
+            </p>
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                gap: "8px",
+                marginTop: "14px",
+              }}
+            >
+              <span className="badge badge-gold">
+                <Clock size={12} aria-hidden="true" />
+                24/7 Front Desk
+              </span>
+              <span className="badge badge-neutral">
+                <ShieldCheck size={12} aria-hidden="true" />
+                Verified Availability
+              </span>
+            </div>
           </div>
-          <p style={{ fontSize: "0.875rem" }}>
-            Flexible hourly and full-day stays across HotelHGrand properties.
-          </p>
+
+          <div>
+            <div className="footer-col-title">Guest Navigation</div>
+            <nav className="footer-col-list" aria-label="Footer">
+              <Link to="/">Home</Link>
+              <Link to="/branches">Branches</Link>
+              <Link to="/categories">Room Categories</Link>
+              <Link to="/categories?ac=non_ac">Non-AC Weekday Offers</Link>
+            </nav>
+          </div>
+
+          <div>
+            <div className="footer-col-title">Our Properties</div>
+            <div className="footer-col-list">
+              {PROPERTY_LINKS.map((branch) => (
+                <Link key={branch.id} to={`/categories?branch_id=${branch.id}`}>
+                  {branch.name}
+                </Link>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="footer-col-title">Stay Highlights</div>
+            <ul
+              className="footer-col-list"
+              style={{ listStyle: "none", padding: 0, margin: 0 }}
+            >
+              <li>Flexible Stays: 1h, 2h, 4h, 6h, 12h &amp; 24h</li>
+              <li>2 Guests Included (Up to 4 Max)</li>
+              <li>AC &amp; Non-AC Categories</li>
+              <li>Instant Branch Call &amp; WhatsApp</li>
+            </ul>
+          </div>
         </div>
 
-        <nav className="footer-links" aria-label="Footer">
-          <Link to="/">Home</Link>
-          <Link to="/branches">Branches</Link>
-          <Link to="/rooms">Rooms</Link>
-        </nav>
+        <div className="footer-bottom-bar">
+          <span>&copy; {new Date().getFullYear()} HotelHGrand Hospitality. All rights reserved.</span>
+          <span>Flexible Hourly &amp; Full-Day Urban Stays</span>
+        </div>
       </div>
     </footer>
   );

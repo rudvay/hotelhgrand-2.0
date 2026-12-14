@@ -13,13 +13,15 @@ class Branch(TimestampMixin, db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(120), nullable=False)
     code = db.Column(db.String(20), nullable=False, unique=True, index=True)
-    address = db.Column(db.String(255), nullable=False)
+    address = db.Column(db.String(255), nullable=True)
     city = db.Column(db.String(100), nullable=False, index=True)
     state = db.Column(db.String(100), nullable=True)
     country = db.Column(db.String(100), nullable=False)
     postal_code = db.Column(db.String(20), nullable=True)
     phone = db.Column(db.String(20), nullable=False)
+    whatsapp = db.Column(db.String(20), nullable=True)
     email = db.Column(db.String(120), nullable=True)
+    google_maps_url = db.Column(db.String(500), nullable=True)
     is_active = db.Column(db.Boolean, nullable=False, default=True, server_default=text("1"))
 
     managers = db.relationship(
@@ -48,6 +50,16 @@ class Branch(TimestampMixin, db.Model):
         back_populates="branch",
         lazy="select",
     )
+    notifications = db.relationship(
+        "DashboardNotification",
+        back_populates="branch",
+        lazy="select",
+    )
+    expenses = db.relationship(
+        "Expense",
+        back_populates="branch",
+        lazy="select",
+    )
 
     @validates("code")
     def _normalize_code(self, key: str, value: str) -> str:
@@ -62,9 +74,16 @@ class Branch(TimestampMixin, db.Model):
             return cleaned or None
         return None
 
+    @validates("address", "whatsapp", "google_maps_url")
+    def _normalize_optional_text(self, key: str, value: str | None) -> str | None:
+        if value is not None:
+            cleaned = value.strip()
+            return cleaned or None
+        return None
+
     def validate(self, session=None) -> None:
         """Validate required branch fields before persistence."""
-        for field_name in ("name", "code", "address", "city", "country", "phone"):
+        for field_name in ("name", "code", "city", "country", "phone"):
             value = getattr(self, field_name)
             if not value or not str(value).strip():
                 raise ValueError(f"Branch '{field_name}' cannot be empty.")

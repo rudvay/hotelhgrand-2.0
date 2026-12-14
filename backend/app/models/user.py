@@ -14,6 +14,7 @@ class User(TimestampMixin, db.Model):
     __tablename__ = "users"
     __table_args__ = (
         UniqueConstraint("phone", name="uq_users_phone"),
+        UniqueConstraint("phone_e164", name="uq_users_phone_e164"),
         CheckConstraint(
             "role IN ('owner', 'branch_manager', 'customer')",
             name="ck_users_role_valid",
@@ -29,7 +30,8 @@ class User(TimestampMixin, db.Model):
     full_name = db.Column(db.String(120), nullable=False)
     email = db.Column(db.String(255), nullable=False, unique=True, index=True)
     phone = db.Column(db.String(20), nullable=True)
-    password_hash = db.Column(db.String(255), nullable=False)
+    phone_e164 = db.Column(db.String(20), nullable=True)
+    password_hash = db.Column(db.String(255), nullable=True)
     role = db.Column(
         db.String(30),
         nullable=False,
@@ -44,6 +46,10 @@ class User(TimestampMixin, db.Model):
         index=True,
     )
     is_active = db.Column(db.Boolean, nullable=False, default=True, server_default=text("1"))
+    token_version = db.Column(db.Integer, nullable=False, default=1, server_default=text("1"))
+    pending_email = db.Column(db.String(255), nullable=True)
+    pending_email_token_hash = db.Column(db.String(64), nullable=True)
+    pending_email_expires_at = db.Column(db.DateTime(timezone=True), nullable=True)
 
     branch = db.relationship(
         "Branch",
@@ -64,10 +70,13 @@ class User(TimestampMixin, db.Model):
         lazy="select",
     )
 
-    @validates("email")
-    def _normalize_email(self, key: str, value: str) -> str:
+    @validates("email", "pending_email")
+    def _normalize_email(self, key: str, value: str | None) -> str | None:
         if value is not None:
-            return value.strip().lower()
+            cleaned = value.strip().lower()
+            if key == "pending_email":
+                return cleaned or None
+            return cleaned
         return value
 
     def _has_assigned_branch(self) -> bool:
@@ -88,12 +97,18 @@ class User(TimestampMixin, db.Model):
             raise ValueError("User 'full_name' cannot be empty.")
         if not self.email or not str(self.email).strip():
             raise ValueError("User 'email' cannot be empty.")
-        if not self.password_hash or not str(self.password_hash).strip():
-            raise ValueError("User 'password_hash' cannot be empty.")
 
         role = self.role if self.role is not None else "customer"
         if role not in USER_ROLES:
             raise ValueError(f"Invalid user role {role!r}. Must be one of {USER_ROLES}.")
+
+        if self.password_hash is None:
+            if role != "customer":
+                raise ValueError(
+                    f"Users with role {role!r} must have a non-empty 'password_hash'."
+                )
+        elif not str(self.password_hash).strip():
+            raise ValueError("User 'password_hash' cannot be empty.")
 
         has_branch = self._has_assigned_branch()
         if role == "branch_manager" and not has_branch:

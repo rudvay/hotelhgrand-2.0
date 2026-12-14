@@ -6,8 +6,9 @@ from sqlalchemy.orm import validates
 from app.extensions import db
 from app.models.base import TimestampMixin, assert_same_branch, resolve_related_instance
 
-PAYMENT_METHODS = ("card", "upi", "cash", "bank_transfer", "wallet")
+PAYMENT_METHODS = ("card", "upi", "cash", "bank_transfer", "wallet", "netbanking")
 PAYMENT_STATUSES = ("pending", "completed", "failed", "refunded", "partially_refunded")
+INVESTIGATION_STATUSES = ("late_payment_review", "resolved")
 
 
 class Payment(TimestampMixin, db.Model):
@@ -25,12 +26,16 @@ class Payment(TimestampMixin, db.Model):
             name="ck_payments_refunded_amount_range",
         ),
         CheckConstraint(
-            "payment_method IN ('card', 'upi', 'cash', 'bank_transfer', 'wallet')",
+            "payment_method IN ('card', 'upi', 'cash', 'bank_transfer', 'wallet', 'netbanking')",
             name="ck_payments_method_valid",
         ),
         CheckConstraint(
             "status IN ('pending', 'completed', 'failed', 'refunded', 'partially_refunded')",
             name="ck_payments_status_valid",
+        ),
+        CheckConstraint(
+            "investigation_status IS NULL OR investigation_status IN ('late_payment_review', 'resolved')",
+            name="ck_payments_investigation_status_valid",
         ),
     )
 
@@ -74,6 +79,20 @@ class Payment(TimestampMixin, db.Model):
     )
     refunded_at = db.Column(db.DateTime(timezone=True), nullable=True)
     refund_reason = db.Column(db.Text, nullable=True)
+    post_cancellation = db.Column(
+        db.Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("0"),
+    )
+    requires_investigation = db.Column(
+        db.Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("0"),
+        index=True,
+    )
+    investigation_status = db.Column(db.String(40), nullable=True)
 
     booking = db.relationship(
         "Booking",
@@ -146,6 +165,15 @@ class Payment(TimestampMixin, db.Model):
         if status not in PAYMENT_STATUSES:
             raise ValueError(
                 f"Invalid payment status {status!r}. Must be one of {PAYMENT_STATUSES}."
+            )
+
+        if (
+            self.investigation_status is not None
+            and self.investigation_status not in INVESTIGATION_STATUSES
+        ):
+            raise ValueError(
+                f"Invalid investigation_status {self.investigation_status!r}. "
+                f"Must be one of {INVESTIGATION_STATUSES}."
             )
 
         booking_obj = resolve_related_instance(

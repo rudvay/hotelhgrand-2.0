@@ -10,12 +10,21 @@ export const API_BASE_URL: string = (
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly retryAfterSeconds?: number;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    retryAfterSeconds?: number
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    if (retryAfterSeconds !== undefined) {
+      this.retryAfterSeconds = retryAfterSeconds;
+    }
   }
 }
 
@@ -24,6 +33,7 @@ export type QueryParams = Record<string, string | number | boolean | null | unde
 export interface ApiRequestOptions {
   params?: QueryParams;
   body?: unknown;
+  headers?: Record<string, string | undefined>;
   signal?: AbortSignal;
   auth?: boolean;
   tokenOverride?: string;
@@ -156,10 +166,27 @@ async function executeFetch(
   const headers: Record<string, string> = {
     Accept: "application/json",
   };
+  if (options?.headers) {
+    for (const [key, value] of Object.entries(options.headers)) {
+      const trimmedKey = key.trim();
+      if (!trimmedKey || typeof value !== "string") {
+        continue;
+      }
+      const lowerKey = trimmedKey.toLowerCase();
+      // Authorization and transport defaults must only come from explicit auth configuration.
+      if (lowerKey === "authorization" || lowerKey === "accept" || lowerKey === "content-type") {
+        continue;
+      }
+      headers[trimmedKey] = value;
+    }
+  }
+  const isFormData =
+    typeof FormData !== "undefined" && options?.body instanceof FormData;
+
   if (bearerToken) {
     headers.Authorization = `Bearer ${bearerToken}`;
   }
-  if (options?.body !== undefined) {
+  if (options?.body !== undefined && !isFormData) {
     headers["Content-Type"] = "application/json";
   }
 
@@ -167,7 +194,12 @@ async function executeFetch(
     return await fetch(url, {
       method,
       headers,
-      body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
+      body:
+        options?.body !== undefined
+          ? isFormData
+            ? (options.body as FormData)
+            : JSON.stringify(options.body)
+          : undefined,
       signal: options?.signal,
     });
   } catch (err) {
@@ -180,6 +212,30 @@ async function executeFetch(
       "Unable to reach the HotelHGrand server. Please verify the backend service is running."
     );
   }
+}
+
+function parseRetryAfterSeconds(response: Response): number | undefined {
+  if (response.status !== 429) {
+    return undefined;
+  }
+  const raw = response.headers.get("Retry-After");
+  if (!raw) {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const numericSeconds = Number(trimmed);
+  if (Number.isFinite(numericSeconds) && numericSeconds > 0) {
+    return Math.ceil(numericSeconds);
+  }
+  const retryTimestampMs = Date.parse(trimmed);
+  if (Number.isFinite(retryTimestampMs)) {
+    const deltaSeconds = Math.ceil((retryTimestampMs - Date.now()) / 1000);
+    return deltaSeconds > 0 ? deltaSeconds : undefined;
+  }
+  return undefined;
 }
 
 export async function apiRequest<T>(
@@ -204,12 +260,14 @@ export async function apiRequest<T>(
 
   if (!response.ok) {
     const errPayload = (payload ?? {}) as Partial<ApiErrorPayload>;
+    const retryAfterSeconds = parseRetryAfterSeconds(response);
     throw new ApiError(
       response.status,
       typeof errPayload.error === "string" ? errPayload.error : "request_failed",
       typeof errPayload.message === "string"
         ? errPayload.message
-        : `Request failed with status ${response.status}.`
+        : `Request failed with status ${response.status}.`,
+      retryAfterSeconds
     );
   }
 
@@ -252,4 +310,38 @@ export async function apiDelete<T>(
   options?: Omit<ApiRequestOptions, "body">
 ): Promise<T> {
   return apiRequest<T>("DELETE", path, options);
+}
+
+export async function apiGetBlob(
+  path: string,
+  options?: Omit<ApiRequestOptions, "body">
+): Promise<Blob> {
+  const url = buildApiUrl(path, options?.params);
+  const tokens = options?.auth ? getStoredTokens() : null;
+  const bearerToken = options?.tokenOverride ?? tokens?.access_token ?? null;
+
+  let response = await executeFetch("GET", url, options, bearerToken);
+
+  if (response.status === 401 && options?.auth && !options?.tokenOverride && tokens?.refresh_token) {
+    const newToken = await refreshAccessToken();
+    if (newToken) {
+      response = await executeFetch("GET", url, options, newToken);
+    }
+  }
+
+  if (!response.ok) {
+    const payload = await parseErrorOrJson(response);
+    const errPayload = (payload ?? {}) as Partial<ApiErrorPayload>;
+    const retryAfterSeconds = parseRetryAfterSeconds(response);
+    throw new ApiError(
+      response.status,
+      typeof errPayload.error === "string" ? errPayload.error : "request_failed",
+      typeof errPayload.message === "string"
+        ? errPayload.message
+        : `Request failed with status ${response.status}.`,
+      retryAfterSeconds
+    );
+  }
+
+  return response.blob();
 }

@@ -13,8 +13,10 @@ import type {
   CreatePaymentPayload,
   CustomersListResponse,
   CustomerSummary,
-  ExtendBookingPayload,
-  ExtendBookingResponse,
+  DashboardNotificationRecord,
+  DashboardNotificationsListResponse,
+  DashboardNotificationType,
+  NotificationMarkReadResponse,
   PaymentMethod,
   PaymentMutationResponse,
   PaymentRecord,
@@ -24,6 +26,7 @@ import type {
   PaymentSummaryResponse,
   RefundPaymentPayload,
   StaffBooking,
+  UnreadNotificationCountResponse,
   UpdateBookingPayload,
   UpdatePaymentStatusPayload,
 } from "../types/api";
@@ -206,15 +209,6 @@ export async function markBookingNoShow(bookingId: number): Promise<StaffBooking
   return transitionBooking(bookingId, "no-show");
 }
 
-export async function extendBooking(
-  bookingId: number,
-  payload: ExtendBookingPayload
-): Promise<ExtendBookingResponse> {
-  return apiPatch<ExtendBookingResponse>(`/bookings/${bookingId}/extend`, payload, {
-    auth: true,
-  });
-}
-
 /* -------------------------------------------------------------------------- */
 /* Payment operations                                                         */
 /* -------------------------------------------------------------------------- */
@@ -302,4 +296,53 @@ export async function refundPayment(
     { auth: true }
   );
   return data.payment;
+}
+
+export interface NotificationListFilters {
+  branch_id?: number | null;
+  is_read?: boolean;
+  notification_type?: DashboardNotificationType | "";
+  page?: number;
+  limit?: number;
+}
+
+export async function fetchNotifications(
+  filters?: NotificationListFilters,
+  signal?: AbortSignal
+): Promise<DashboardNotificationsListResponse> {
+  return apiGet<DashboardNotificationsListResponse>("/notifications", {
+    auth: true,
+    params: {
+      branch_id: filters?.branch_id ?? undefined,
+      is_read: filters?.is_read !== undefined ? filters.is_read : undefined,
+      notification_type: filters?.notification_type || undefined,
+      page: filters?.page,
+      limit: filters?.limit,
+    },
+    signal,
+  });
+}
+
+export async function fetchUnreadNotificationCount(
+  branchId?: number | null,
+  signal?: AbortSignal
+): Promise<UnreadNotificationCountResponse> {
+  return apiGet<UnreadNotificationCountResponse>("/notifications/unread-count", {
+    auth: true,
+    params: {
+      branch_id: branchId ?? undefined,
+    },
+    signal,
+  });
+}
+
+export async function markNotificationRead(
+  notificationId: number
+): Promise<DashboardNotificationRecord> {
+  const data = await apiPatch<NotificationMarkReadResponse>(
+    `/notifications/${notificationId}/read`,
+    {},
+    { auth: true }
+  );
+  return data.notification;
 }

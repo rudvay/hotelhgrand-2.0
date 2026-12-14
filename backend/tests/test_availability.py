@@ -729,35 +729,31 @@ class TestAvailabilityAndDoubleBookingPrevention(unittest.TestCase):
             200,
         )
 
-        # Updating confirmed b2 into b1's window fails with 409 and preserves b2's original slot
-        overlap_put = self.client.put(
-            f"/api/bookings/{b2}",
-            headers=self._auth(self.cust2_tok),
-            json={
+        # Rescheduling b2 via PUT is prohibited (400 operation_not_supported) and preserves b2's original slot & total
+        for attempted_json in (
+            {
                 "check_in_at": (t1_in + timedelta(hours=1)).isoformat(),
                 "check_out_at": (t1_out + timedelta(hours=1)).isoformat(),
             },
-        )
-        self.assertEqual(overlap_put.status_code, 409)
-        self.assertEqual(overlap_put.get_json()["error"], "booking_conflict")
+            {
+                "check_in_at": (t2_out + timedelta(hours=1)).isoformat(),
+                "check_out_at": (t2_out + timedelta(hours=4)).isoformat(),
+            },
+        ):
+            blocked_put = self.client.put(
+                f"/api/bookings/{b2}",
+                headers=self._auth(self.cust2_tok),
+                json=attempted_json,
+            )
+            self.assertEqual(blocked_put.status_code, 400)
+            self.assertEqual(blocked_put.get_json()["error"], "operation_not_supported")
 
         b2_after = self.client.get(
             f"/api/bookings/{b2}", headers=self._auth(self.cust2_tok)
         ).get_json()["booking"]
         self.assertEqual(datetime.fromisoformat(b2_after["check_in_at"]), t2_in)
         self.assertEqual(datetime.fromisoformat(b2_after["check_out_at"]), t2_out)
-
-        # Updating b2 to a non-overlapping free window succeeds
-        move_ok = self.client.put(
-            f"/api/bookings/{b2}",
-            headers=self._auth(self.cust2_tok),
-            json={
-                "check_in_at": (t2_out + timedelta(hours=1)).isoformat(),
-                "check_out_at": (t2_out + timedelta(hours=4)).isoformat(),
-            },
-        )
-        self.assertEqual(move_ok.status_code, 200)
-        self.assertEqual(move_ok.get_json()["booking"]["total_amount"], 2250.0)
+        self.assertEqual(b2_after["total_amount"], 1500.0)
 
         # Confirmed future booking blocks room deactivation, out_of_service, and maintenance via locked Room -> Booking check
         for blocked_status in ("out_of_service", "maintenance"):
@@ -850,15 +846,39 @@ class TestAvailabilityAndDoubleBookingPrevention(unittest.TestCase):
         )
         booking_sql = str(
             db.select(Booking)
-            .where(
-                Booking.room_id == self.room_hyd_101.id,
-                Booking.status.in_(avail_svc.BLOCKING_BOOKING_STATUSES),
-            )
+            .where(Booking.id == 1)
             .with_for_update()
             .compile(dialect=mysql.dialect())
         )
         self.assertIn("FOR UPDATE", room_sql)
         self.assertIn("FOR UPDATE", booking_sql)
+
+        # Verify range availability & consistency queries emit ZERO FOR UPDATE SQL even if lock_rows=True
+        executed_sql = []
+
+        def _capture_sql(conn, cursor, statement, parameters, context, executemany):
+            executed_sql.append(statement)
+
+        event.listen(db.engine, "before_cursor_execute", _capture_sql)
+        try:
+            avail_svc.has_overlapping_blocking_booking(
+                self.room_hyd_101.id,
+                datetime(2026, 12, 28, 10, 0, tzinfo=timezone.utc),
+                datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc),
+                lock_rows=True,
+            )
+            avail_svc.validate_room_booking_consistency(
+                self.room_hyd_101.id,
+                "available",
+                True,
+                lock_rows=True,
+            )
+        finally:
+            event.remove(db.engine, "before_cursor_execute", _capture_sql)
+
+        self.assertTrue(len(executed_sql) >= 3)
+        for sql in executed_sql:
+            self.assertNotIn("FOR UPDATE", sql.upper())
 
         call_order = []
         orig_lock_room = avail_svc.lock_room_for_update
@@ -896,7 +916,7 @@ class TestAvailabilityAndDoubleBookingPrevention(unittest.TestCase):
                 side_effect=tracked_consistency,
             ),
         ):
-            # 1) POST /api/bookings locks Room first, then checks overlapping Booking rows with lock_rows=True
+            # 1) POST /api/bookings locks Room first, then checks overlapping Booking rows with lock_rows=False
             call_order.clear()
             c_resp = self.client.post(
                 "/api/bookings",
@@ -913,12 +933,12 @@ class TestAvailabilityAndDoubleBookingPrevention(unittest.TestCase):
                 call_order,
                 [
                     ("lock_room", self.room_hyd_101.id),
-                    ("check_overlap", self.room_hyd_101.id, True),
+                    ("check_overlap", self.room_hyd_101.id, False),
                 ],
             )
             booking_id = c_resp.get_json()["booking"]["id"]
 
-            # 2) PATCH /confirm locks Room -> Booking, then checks overlap with lock_rows=True
+            # 2) PATCH /confirm locks Room -> Booking, then checks overlap with lock_rows=False
             call_order.clear()
             conf_resp = self.client.patch(
                 f"/api/bookings/{booking_id}/confirm",
@@ -929,11 +949,11 @@ class TestAvailabilityAndDoubleBookingPrevention(unittest.TestCase):
                 call_order,
                 [
                     ("lock_room", self.room_hyd_101.id),
-                    ("check_overlap", self.room_hyd_101.id, True),
+                    ("check_overlap", self.room_hyd_101.id, False),
                 ],
             )
 
-            # 3) PATCH /api/rooms/<id>/status locks Room first, then checks Booking consistency with lock_rows=True
+            # 3) PATCH /api/rooms/<id>/status locks Room first, then checks Booking consistency with lock_rows=False
             call_order.clear()
             room_patch = self.client.patch(
                 f"/api/rooms/{self.room_hyd_101.id}/status",
@@ -945,7 +965,7 @@ class TestAvailabilityAndDoubleBookingPrevention(unittest.TestCase):
                 call_order,
                 [
                     ("lock_room", self.room_hyd_101.id),
-                    ("check_consistency", self.room_hyd_101.id, True),
+                    ("check_consistency", self.room_hyd_101.id, False),
                 ],
             )
 
@@ -1142,6 +1162,60 @@ class TestAvailabilityAndDoubleBookingPrevention(unittest.TestCase):
             unit_rate_override=Decimal("50000000.00"),
         )
         self.assertIsNotNone(max_err)
+
+    def test_compute_duration_and_pricing_rejects_unconfigured_pricing_without_zero_fallback(self):
+        unpriced_cat = RoomCategory(
+            branch_id=self.branch_hyd.id,
+            name="Temp Unpriced",
+            base_hourly_rate=None,
+            base_full_day_rate=None,
+            max_occupancy=2,
+            min_booking_hours=1,
+            is_active=True,
+        )
+        db.session.add(unpriced_cat)
+        db.session.flush()
+
+        unpriced_room = Room(
+            branch_id=self.branch_hyd.id,
+            category_id=unpriced_cat.id,
+            room_number="190",
+            status="available",
+            is_active=True,
+        )
+        db.session.add(unpriced_room)
+        db.session.commit()
+
+        t_in = datetime(2026, 12, 31, 10, 0, tzinfo=timezone.utc)
+        for btype, t_out in (
+            ("hourly", t_in + timedelta(hours=2)),
+            ("full_day", t_in + timedelta(days=1)),
+        ):
+            units, rate, total, err_resp = avail_svc.compute_duration_and_pricing(
+                btype, t_in, t_out, unpriced_room
+            )
+            self.assertIsNone(units)
+            self.assertIsNone(rate)
+            self.assertIsNone(total)
+            self.assertIsNotNone(err_resp)
+            resp, status = err_resp
+            self.assertEqual(status, 400)
+            self.assertEqual(resp.get_json()["error"], "pricing_not_configured")
+
+        # Setting only hourly override allows hourly pricing while still rejecting full_day
+        unpriced_room.hourly_rate = Decimal("550.00")
+        db.session.commit()
+        units, rate, total, err_resp = avail_svc.compute_duration_and_pricing(
+            "hourly", t_in, t_in + timedelta(hours=2), unpriced_room
+        )
+        self.assertIsNone(err_resp)
+        self.assertEqual((units, rate, total), (2, Decimal("550.00"), Decimal("1100.00")))
+
+        _, _, _, fd_err = avail_svc.compute_duration_and_pricing(
+            "full_day", t_in, t_in + timedelta(days=1), unpriced_room
+        )
+        self.assertEqual(fd_err[1], 400)
+        self.assertEqual(fd_err[0].get_json()["error"], "pricing_not_configured")
 
 
 if __name__ == "__main__":

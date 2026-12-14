@@ -9,7 +9,6 @@ import {
   createBooking,
   createPayment,
   createWalkInCustomer,
-  extendBooking,
   fetchBooking,
   fetchBookingHistory,
   fetchBookingPayments,
@@ -228,16 +227,6 @@ test("operationsApi calls verified backend endpoints with auth headers, filters,
         { status: 200, headers: { "Content-Type": "application/json" } }
       );
     }
-    if (url.endsWith("/bookings/25/extend")) {
-      return new Response(
-        JSON.stringify({
-          message: "Booking stay extended successfully.",
-          booking: SAMPLE_BOOKING,
-          financial_summary: SAMPLE_SUMMARY,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      );
-    }
     if (url.endsWith("/bookings/25/payments")) {
       return new Response(
         JSON.stringify({ ...SAMPLE_SUMMARY, payments: [SAMPLE_PAYMENT] }),
@@ -374,9 +363,6 @@ test("operationsApi calls verified backend endpoints with auth headers, filters,
     await cancelBooking(25, "Guest changed plans");
     await markBookingNoShow(25);
 
-    const ext = await extendBooking(25, { extend_hours: 2 });
-    assert.equal(ext.financial_summary.outstanding_balance, 1600);
-
     const payList = await fetchPayments({ booking_id: 25, payment_method: "upi" });
     assert.equal(payList[0].id, 7);
     const payOne = await fetchPayment(7);
@@ -416,9 +402,6 @@ test("operationsApi calls verified backend endpoints with auth headers, filters,
     assert.equal(calls[10].url, "http://127.0.0.1:5000/api/bookings/25/cancel");
     assert.equal(calls[10].body, undefined);
     assert.deepEqual(calls[11].body, { cancellation_reason: "Guest changed plans" });
-    assert.equal(calls[13].method, "PATCH");
-    assert.equal(calls[13].url, "http://127.0.0.1:5000/api/bookings/25/extend");
-    assert.deepEqual(calls[13].body, { extend_hours: 2 });
 
     await assert.rejects(
       () => updatePaymentStatus(999, { status: "completed" }),

@@ -1,8 +1,10 @@
 import {
   AlertTriangle,
   BedDouble,
+  Bell,
   Building2,
   CalendarCheck2,
+  CalendarPlus,
   IndianRupee,
   RefreshCw,
   Users,
@@ -10,6 +12,8 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, ButtonLink } from "../components/common/Button";
 import { ErrorState, LoadingState } from "../components/common/StateFeedback";
+import { BookingEditModal } from "../components/operations/BookingEditModal";
+import { StaffBookingCreateModal } from "../components/operations/StaffBookingCreateModal";
 import {
   BookingLifecycleActions,
   type BookingLifecycleActionKind,
@@ -30,41 +34,55 @@ import {
   OperationsKpiGrid,
   type OperationsKpiItem,
 } from "../components/operations/OperationsKpiGrid";
+import { NotificationsPanel } from "../components/operations/NotificationsPanel";
+import { OperationalQueuesSection } from "../components/operations/OperationalQueuesSection";
+import { OwnerFeedbackSection } from "../components/operations/OwnerFeedbackSection";
 import {
   RoomStatusActionsPanel,
 } from "../components/operations/RoomStatusActionsPanel";
 import { RoomStatusStrip } from "../components/operations/RoomStatusStrip";
 import { useAuth } from "../context/AuthContext";
-import { useAsyncData } from "../hooks/useAsyncData";
+import { useAsyncData, type AsyncState } from "../hooks/useAsyncData";
 import { ApiError } from "../services/api";
 import { fetchStaffRooms, patchStaffRoomStatus } from "../services/inventoryApi";
 import {
+  cancelBooking,
   checkInBooking,
   checkOutBooking,
+  confirmBooking,
+  createBooking,
   createPayment,
-  extendBooking,
   fetchBookingPayments,
   fetchBookings,
+  fetchNotifications,
   fetchPaymentSummary,
+  fetchUnreadNotificationCount,
+  markNotificationRead,
+  markBookingNoShow,
   refundPayment,
+  updateBooking,
   updatePaymentStatus,
   type BookingsListFilters,
 } from "../services/operationsApi";
+import { fetchOwnerFeedback, fetchOwnerFeedbackSummary } from "../services/feedbackApi";
 import { fetchPublicBranches } from "../services/publicApi";
 import type {
   AuthUser,
   BookingFinancialSummary,
   BookingPaymentsResponse,
   BookingsListResponse,
+  CreateBookingPayload,
   CreatePaymentPayload,
-  ExtendBookingPayload,
-  ExtendBookingResponse,
+  DashboardNotificationRecord,
+  OwnerFeedbackListResponse,
+  OwnerFeedbackSummaryResponse,
   PaymentRecord,
   PaymentSummaryResponse,
   PublicBranch,
   RefundPaymentPayload,
   StaffBooking,
   StaffRoom,
+  UpdateBookingPayload,
   UpdatePaymentStatusPayload,
 } from "../types/api";
 import { formatInr } from "../utils/format";
@@ -74,10 +92,13 @@ import {
   buildOwnerOperationsKpis,
   canFailPendingPayment,
   canManuallyUpdateRoomStatus,
-  formatBookingDateTime,
+  getCancelBookingBlockReason,
   getCheckInBlockReason,
   getCheckOutBlockReason,
   getCompletePendingPaymentBlockReason,
+  getConfirmBookingBlockReason,
+  getEditBookingBlockReason,
+  getMarkNoShowBlockReason,
   getPaymentMethodLabel,
   getPaymentStatusLabel,
   getPropertyCurrentDateKey,
@@ -89,13 +110,13 @@ import {
   propertyDateToStartBound,
   resolveOperationsScope,
   summarizeRoomOperationalStatuses,
-  validateBookingExtension,
   validatePaymentCreationInput,
   validatePaymentRefundInput,
   validatePropertyDateRange,
   validateRefundReason,
   type BranchOperationalMetricsInput,
   type ManualRoomStatusTarget,
+  type OperationalQueueTab,
   type OperationsRoleScope,
   type RoomStatusSummary,
 } from "../utils/operations";
@@ -116,6 +137,134 @@ function isAbortError(err: unknown): boolean {
 
 function extractErrorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
+}
+
+export interface TrackedReloadTask {
+  label: string;
+  promise: Promise<void>;
+}
+
+interface ReloadWaiter {
+  targetNonce: number;
+  resolve: () => void;
+  reject: (error: unknown) => void;
+}
+
+function settleWaitersForNonce(
+  waitersRef: { current: ReloadWaiter[] },
+  completedNonce: number,
+  error?: unknown
+): void {
+  if (waitersRef.current.length === 0) {
+    return;
+  }
+  const remaining: ReloadWaiter[] = [];
+  for (const waiter of waitersRef.current) {
+    if (waiter.targetNonce <= completedNonce) {
+      if (error !== undefined) {
+        waiter.reject(error);
+      } else {
+        waiter.resolve();
+      }
+    } else {
+      remaining.push(waiter);
+    }
+  }
+  waitersRef.current = remaining;
+}
+
+/**
+ * Await every dashboard reload task via Promise.allSettled to prevent unhandled rejections and
+ * surface a single combined Error when one or more dashboard sections fail to refresh.
+ */
+export async function awaitTrackedReloadTasks(
+  tasks: readonly TrackedReloadTask[]
+): Promise<void> {
+  if (tasks.length === 0) {
+    return;
+  }
+  const settled = await Promise.allSettled(tasks.map((task) => task.promise));
+  const failures: string[] = [];
+  settled.forEach((result, index) => {
+    if (result.status === "rejected") {
+      const reason = extractErrorMessage(result.reason, "Refresh failed.");
+      failures.push(`${tasks[index].label}: ${reason}`);
+    }
+  });
+  if (failures.length > 0) {
+    throw new Error(failures.join(" "));
+  }
+}
+
+function useTrackedAsyncData<T>(
+  loader: (signal: AbortSignal) => Promise<T>,
+  deps: readonly unknown[],
+  getSoftError?: (data: T) => string | null
+): AsyncState<T> & { reloadAsync: () => Promise<void> } {
+  const loaderRef = useRef(loader);
+  loaderRef.current = loader;
+  const getSoftErrorRef = useRef(getSoftError);
+  getSoftErrorRef.current = getSoftError;
+
+  const reloadNonceRef = useRef<number>(0);
+  const pendingWaitersRef = useRef<ReloadWaiter[]>([]);
+  const isMountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      const waiters = pendingWaitersRef.current.splice(0);
+      for (const waiter of waiters) {
+        waiter.resolve();
+      }
+    };
+  }, []);
+
+  const trackedLoader = useCallback(async (signal: AbortSignal): Promise<T> => {
+    const startedNonce = reloadNonceRef.current;
+    try {
+      const result = await loaderRef.current(signal);
+      if (!signal.aborted) {
+        const softError = getSoftErrorRef.current ? getSoftErrorRef.current(result) : null;
+        if (softError) {
+          settleWaitersForNonce(pendingWaitersRef, startedNonce, new Error(softError));
+        } else {
+          settleWaitersForNonce(pendingWaitersRef, startedNonce);
+        }
+      }
+      return result;
+    } catch (err) {
+      if (!signal.aborted && !isAbortError(err)) {
+        settleWaitersForNonce(pendingWaitersRef, startedNonce, err);
+      }
+      throw err;
+    }
+  }, []);
+
+  const state = useAsyncData<T>(trackedLoader, deps);
+
+  const reloadAsync = useCallback(() => {
+    const nextNonce = reloadNonceRef.current + 1;
+    reloadNonceRef.current = nextNonce;
+    return new Promise<void>((resolve, reject) => {
+      if (!isMountedRef.current) {
+        resolve();
+        return;
+      }
+      pendingWaitersRef.current.push({
+        targetNonce: nextNonce,
+        resolve,
+        reject,
+      });
+      state.reload();
+    });
+  }, [state.reload]);
+
+  return {
+    ...state,
+    reloadAsync,
+  };
 }
 
 export function buildOperationsBookingQueryFilters(params: {
@@ -467,6 +616,7 @@ export async function executeRoomStatusUpdate(
 export interface BookingLifecycleMutationInput {
   bookingId: number;
   action: BookingLifecycleActionKind;
+  cancellationReason?: string | null;
   scope: OperationsRoleScope;
   booking: StaffBooking | null;
   bookings?: readonly StaffBooking[];
@@ -479,10 +629,86 @@ export interface BookingLifecycleMutationInput {
   onBookingUpdated?: (booking: StaffBooking) => void;
 }
 
+interface BookingLifecycleActionDescriptor {
+  actionLabel: string;
+  pastTenseVerb: string;
+  getBlockReason: (booking: StaffBooking, scope: OperationsRoleScope) => string | null;
+  executeApi: (bookingId: number, cancellationReason?: string) => Promise<StaffBooking>;
+  buildSuccessMessage: (updatedBooking: StaffBooking) => string;
+  conflictFallback: string;
+  genericFallback: string;
+}
+
+function formatMutationRoomLabel(booking: StaffBooking): string {
+  const roomNumber = booking.room?.room_number?.trim();
+  return roomNumber ? `Room ${roomNumber}` : `Room #${booking.room_id}`;
+}
+
+const BOOKING_LIFECYCLE_ACTION_DESCRIPTORS: Record<
+  BookingLifecycleActionKind,
+  BookingLifecycleActionDescriptor
+> = {
+  confirm: {
+    actionLabel: "confirm this booking",
+    pastTenseVerb: "confirmed",
+    getBlockReason: (booking, scope) => getConfirmBookingBlockReason(booking, scope),
+    executeApi: (bookingId) => confirmBooking(bookingId),
+    buildSuccessMessage: (updatedBooking) =>
+      `Booking ${updatedBooking.booking_reference} confirmed and room slot reserved.`,
+    conflictFallback:
+      "Booking confirmation blocked by a room or schedule conflict. Authoritative data refreshed.",
+    genericFallback: "Unable to confirm booking.",
+  },
+  check_in: {
+    actionLabel: "perform check-in",
+    pastTenseVerb: "checked in",
+    getBlockReason: (booking) => getCheckInBlockReason(booking),
+    executeApi: (bookingId) => checkInBooking(bookingId),
+    buildSuccessMessage: (updatedBooking) =>
+      `Booking ${updatedBooking.booking_reference} checked in. ${formatMutationRoomLabel(updatedBooking)} is now Occupied.`,
+    conflictFallback:
+      "Check-in blocked by a booking or room state conflict. Authoritative data refreshed.",
+    genericFallback: "Unable to complete booking check-in.",
+  },
+  check_out: {
+    actionLabel: "perform check-out",
+    pastTenseVerb: "checked out",
+    getBlockReason: (booking) => getCheckOutBlockReason(booking),
+    executeApi: (bookingId) => checkOutBooking(bookingId),
+    buildSuccessMessage: (updatedBooking) =>
+      `Booking ${updatedBooking.booking_reference} checked out. ${formatMutationRoomLabel(updatedBooking)} is now Cleaning.`,
+    conflictFallback: "Check-out blocked by the booking's current state. Authoritative data refreshed.",
+    genericFallback: "Unable to complete booking check-out.",
+  },
+  cancel: {
+    actionLabel: "cancel this booking",
+    pastTenseVerb: "cancelled",
+    getBlockReason: (booking, scope) => getCancelBookingBlockReason(booking, scope),
+    executeApi: (bookingId, reason) => cancelBooking(bookingId, reason),
+    buildSuccessMessage: (updatedBooking) =>
+      `Booking ${updatedBooking.booking_reference} cancelled. No automatic refund was processed; review any collected payments in the Payments panel.`,
+    conflictFallback:
+      "Cancellation blocked by the booking's current state. Authoritative data refreshed.",
+    genericFallback: "Unable to cancel booking.",
+  },
+  no_show: {
+    actionLabel: "mark this booking as no-show",
+    pastTenseVerb: "marked as no-show",
+    getBlockReason: (booking, scope) => getMarkNoShowBlockReason(booking, scope),
+    executeApi: (bookingId) => markBookingNoShow(bookingId),
+    buildSuccessMessage: (updatedBooking) =>
+      `Booking ${updatedBooking.booking_reference} marked as no-show. Its time slot is no longer blocking; existing payments remain unchanged.`,
+    conflictFallback:
+      "No-show transition blocked by the booking's current state. Authoritative data refreshed.",
+    genericFallback: "Unable to mark booking as no-show.",
+  },
+};
+
 /**
- * Execute a role-scoped booking check-in or check-out transition without optimistic local state
- * mutation, preventing same-tick duplicate submissions via inFlightRef and refreshing booking,
- * KPI/count, room, and owner branch-comparison data after success or 409 conflicts.
+ * Execute a role-scoped booking lifecycle transition (confirm, check_in, check_out, cancel,
+ * or no_show) without optimistic local state mutation, preventing same-tick duplicate
+ * submissions via inFlightRef and refreshing booking, KPI/count, room, payment, and
+ * owner branch-comparison data after success or 409 conflicts.
  */
 export async function executeBookingLifecycleAction(
   input: BookingLifecycleMutationInput
@@ -490,6 +716,7 @@ export async function executeBookingLifecycleAction(
   const {
     bookingId,
     action,
+    cancellationReason,
     scope,
     booking,
     bookings = [],
@@ -506,10 +733,12 @@ export async function executeBookingLifecycleAction(
     return null;
   }
 
+  const descriptor = BOOKING_LIFECYCLE_ACTION_DESCRIPTORS[action];
+
   if ((!scope.isOwner && !scope.isBranchManager) || scope.missingAssignedBranch) {
     setSuccessMessage(null);
     setErrorMessage(
-      "Your account does not have an authorized branch scope to perform check-in or check-out."
+      `Your account does not have an authorized branch scope to ${descriptor.actionLabel}.`
     );
     return null;
   }
@@ -521,7 +750,7 @@ export async function executeBookingLifecycleAction(
 
   if (!targetBooking) {
     setSuccessMessage(null);
-    setErrorMessage("Select a valid reservation before performing check-in or check-out.");
+    setErrorMessage(`Select a valid reservation before attempting to ${descriptor.actionLabel}.`);
     return null;
   }
 
@@ -531,15 +760,17 @@ export async function executeBookingLifecycleAction(
     return null;
   }
 
-  const blockReason =
-    action === "check_in"
-      ? getCheckInBlockReason(targetBooking)
-      : getCheckOutBlockReason(targetBooking);
+  const blockReason = descriptor.getBlockReason(targetBooking, scope);
   if (blockReason) {
     setSuccessMessage(null);
     setErrorMessage(blockReason);
     return null;
   }
+
+  const normalizedReason =
+    typeof cancellationReason === "string" && cancellationReason.trim()
+      ? cancellationReason.trim()
+      : undefined;
 
   if (inFlightRef) {
     inFlightRef.current = bookingId;
@@ -548,15 +779,8 @@ export async function executeBookingLifecycleAction(
   setErrorMessage(null);
   setBusyBookingId(bookingId);
 
-  const actionVerb = action === "check_in" ? "checked in" : "checked out";
-  const fallbackError =
-    action === "check_in" ? "Unable to complete booking check-in." : "Unable to complete booking check-out.";
-
   try {
-    const updatedBooking =
-      action === "check_in"
-        ? await checkInBooking(bookingId)
-        : await checkOutBooking(bookingId);
+    const updatedBooking = await descriptor.executeApi(bookingId, normalizedReason);
 
     try {
       await reloadData();
@@ -564,21 +788,14 @@ export async function executeBookingLifecycleAction(
       setSuccessMessage(null);
       setErrorMessage(
         reloadErr instanceof Error && reloadErr.message
-          ? `Booking ${updatedBooking.booking_reference} ${actionVerb}, but refreshing live dashboard data failed: ${reloadErr.message}`
-          : `Booking ${updatedBooking.booking_reference} ${actionVerb}, but refreshing live dashboard data failed.`
+          ? `Booking ${updatedBooking.booking_reference} ${descriptor.pastTenseVerb}, but refreshing live dashboard data failed: ${reloadErr.message}`
+          : `Booking ${updatedBooking.booking_reference} ${descriptor.pastTenseVerb}, but refreshing live dashboard data failed.`
       );
       return updatedBooking;
     }
 
     onBookingUpdated?.(updatedBooking);
-    const roomLabel = updatedBooking.room?.room_number?.trim()
-      ? `Room ${updatedBooking.room.room_number}`
-      : `Room #${updatedBooking.room_id}`;
-    setSuccessMessage(
-      action === "check_in"
-        ? `Booking ${updatedBooking.booking_reference} checked in. ${roomLabel} is now Occupied.`
-        : `Booking ${updatedBooking.booking_reference} checked out. ${roomLabel} is now Cleaning.`
-    );
+    setSuccessMessage(descriptor.buildSuccessMessage(updatedBooking));
     return updatedBooking;
   } catch (err) {
     setSuccessMessage(null);
@@ -589,12 +806,7 @@ export async function executeBookingLifecycleAction(
         } catch {
           // Preserve conflict message below even if background reload fails
         }
-        setErrorMessage(
-          err.message ||
-            (action === "check_in"
-              ? "Check-in blocked by a booking or room state conflict. Authoritative data refreshed."
-              : "Check-out blocked by the booking's current state. Authoritative data refreshed.")
-        );
+        setErrorMessage(err.message || descriptor.conflictFallback);
         return null;
       }
       if (err.status === 401) {
@@ -613,11 +825,13 @@ export async function executeBookingLifecycleAction(
         setErrorMessage(err.message || "The selected booking could not be found.");
         return null;
       }
-      setErrorMessage(err.message || fallbackError);
+      setErrorMessage(err.message || descriptor.genericFallback);
       return null;
     }
 
-    setErrorMessage(err instanceof Error && err.message ? err.message : fallbackError);
+    setErrorMessage(
+      err instanceof Error && err.message ? err.message : descriptor.genericFallback
+    );
     return null;
   } finally {
     if (inFlightRef) {
@@ -627,9 +841,9 @@ export async function executeBookingLifecycleAction(
   }
 }
 
-export interface BookingExtensionMutationInput {
+export interface BookingEditMutationInput {
   bookingId: number;
-  payload: ExtendBookingPayload;
+  payload: UpdateBookingPayload;
   scope: OperationsRoleScope;
   booking: StaffBooking | null;
   bookings?: readonly StaffBooking[];
@@ -638,19 +852,23 @@ export interface BookingExtensionMutationInput {
   setBusyBookingId: (bookingId: number | null) => void;
   setSuccessMessage: (message: string | null) => void;
   setErrorMessage: (message: string | null) => void;
+  setModalErrorMessage?: (message: string | null) => void;
   reloadData: () => void | Promise<void>;
   onBookingUpdated?: (booking: StaffBooking) => void;
-  onFinancialSummary?: (summary: BookingFinancialSummary | null) => void;
+}
+
+export interface BookingEditMutationResult {
+  booking: StaffBooking;
+  refreshed: boolean;
 }
 
 /**
- * Execute a role-scoped stay extension for a checked_in booking without optimistic local state
- * mutation, sharing the synchronous inFlightRef mutation lock with check-in/check-out and
- * refreshing booking, KPI/count, room, and owner branch-comparison data after success or 409 conflicts.
+ * Submit staff booking detail updates (guest count and special requests) using the shared
+ * synchronous inFlightRef mutation lock and authoritative server recalculation + dashboard refresh.
  */
-export async function executeBookingExtension(
-  input: BookingExtensionMutationInput
-): Promise<ExtendBookingResponse | null> {
+export async function executeUpdateStaffBooking(
+  input: BookingEditMutationInput
+): Promise<BookingEditMutationResult | null> {
   const {
     bookingId,
     payload,
@@ -662,9 +880,9 @@ export async function executeBookingExtension(
     setBusyBookingId,
     setSuccessMessage,
     setErrorMessage,
+    setModalErrorMessage,
     reloadData,
     onBookingUpdated,
-    onFinancialSummary,
   } = input;
 
   if (busyBookingId !== null || (inFlightRef !== undefined && inFlightRef.current !== null)) {
@@ -672,8 +890,10 @@ export async function executeBookingExtension(
   }
 
   if ((!scope.isOwner && !scope.isBranchManager) || scope.missingAssignedBranch) {
+    const message = "Your account does not have an authorized branch scope to edit booking details.";
     setSuccessMessage(null);
-    setErrorMessage("Your account does not have an authorized branch scope to extend stays.");
+    setErrorMessage(message);
+    setModalErrorMessage?.(message);
     return null;
   }
 
@@ -683,21 +903,37 @@ export async function executeBookingExtension(
       : bookings.find((item) => item.id === bookingId) ?? null;
 
   if (!targetBooking) {
+    const message = "Select a valid reservation before saving booking detail changes.";
     setSuccessMessage(null);
-    setErrorMessage("Select a valid checked-in reservation before extending the stay.");
+    setErrorMessage(message);
+    setModalErrorMessage?.(message);
     return null;
   }
 
-  if (scope.isBranchManager && targetBooking.branch_id !== scope.effectiveBranchId) {
+  const editBlockReason = getEditBookingBlockReason(targetBooking, scope);
+  if (editBlockReason) {
     setSuccessMessage(null);
-    setErrorMessage("Branch managers can only extend bookings in their assigned branch.");
+    setErrorMessage(editBlockReason);
+    setModalErrorMessage?.(editBlockReason);
     return null;
   }
 
-  const validation = validateBookingExtension(targetBooking, payload);
-  if (!validation.valid) {
+  if (Object.keys(payload).length === 0) {
+    const message = "No booking changes were detected to save.";
     setSuccessMessage(null);
-    setErrorMessage(validation.error ?? "Invalid stay extension request.");
+    setErrorMessage(message);
+    setModalErrorMessage?.(message);
+    return null;
+  }
+
+  if (
+    payload.guest_count !== undefined &&
+    (!Number.isInteger(payload.guest_count) || payload.guest_count < 1)
+  ) {
+    const message = "Guest count must be a whole number of at least 1.";
+    setSuccessMessage(null);
+    setErrorMessage(message);
+    setModalErrorMessage?.(message);
     return null;
   }
 
@@ -706,34 +942,37 @@ export async function executeBookingExtension(
   }
   setSuccessMessage(null);
   setErrorMessage(null);
+  setModalErrorMessage?.(null);
   setBusyBookingId(bookingId);
 
-  const fallbackError = "Unable to extend reservation stay.";
+  const fallbackError = "Unable to update booking details.";
 
   try {
-    const response = await extendBooking(bookingId, payload);
+    const updatedBooking = await updateBooking(bookingId, payload);
 
     try {
       await reloadData();
     } catch (reloadErr) {
-      setSuccessMessage(null);
-      setErrorMessage(
+      onBookingUpdated?.(updatedBooking);
+      const refreshError =
         reloadErr instanceof Error && reloadErr.message
-          ? `Booking ${response.booking.booking_reference} extended on the server, but refreshing live dashboard data failed: ${reloadErr.message}`
-          : `Booking ${response.booking.booking_reference} extended on the server, but refreshing live dashboard data failed.`
-      );
-      return response;
+          ? `Booking ${updatedBooking.booking_reference} updated on the server, but refreshing live dashboard data failed: ${reloadErr.message}`
+          : `Booking ${updatedBooking.booking_reference} updated on the server, but refreshing live dashboard data failed.`;
+      setSuccessMessage(null);
+      setErrorMessage(refreshError);
+      setModalErrorMessage?.(refreshError);
+      return { booking: updatedBooking, refreshed: false };
     }
 
-    onBookingUpdated?.(response.booking);
-    onFinancialSummary?.(response.financial_summary);
-    const updatedCheckOut = formatBookingDateTime(response.booking.check_out_at);
+    onBookingUpdated?.(updatedBooking);
+    setModalErrorMessage?.(null);
     setSuccessMessage(
-      `Booking ${response.booking.booking_reference} stay extended. Updated check-out: ${updatedCheckOut}.`
+      `Booking ${updatedBooking.booking_reference} details updated (${formatInr(updatedBooking.total_amount)}).`
     );
-    return response;
+    return { booking: updatedBooking, refreshed: true };
   } catch (err) {
     setSuccessMessage(null);
+    let failureMessage = fallbackError;
     if (err instanceof ApiError) {
       if (err.status === 409) {
         try {
@@ -741,43 +980,207 @@ export async function executeBookingExtension(
         } catch {
           // Preserve conflict message below even if background reload fails
         }
-        setErrorMessage(
+        failureMessage =
           err.message ||
-            "Stay extension blocked by an overlapping booking or room conflict. Authoritative data refreshed."
-        );
-        return null;
+          "Booking update conflicted with an existing booking, collected payment amount, or room state. Authoritative data refreshed.";
+      } else if (err.status === 400) {
+        failureMessage = err.message || "Invalid booking update details.";
+      } else if (err.status === 401) {
+        failureMessage =
+          err.message || "Your session has expired. Please sign in again to continue.";
+      } else if (err.status === 403) {
+        failureMessage =
+          err.message || "You do not have permission to edit the selected booking.";
+      } else if (err.status === 404) {
+        failureMessage = err.message || "The selected booking could not be found.";
+      } else {
+        failureMessage = err.message || fallbackError;
       }
-      if (err.status === 400) {
-        setErrorMessage(err.message || "Invalid booking extension details.");
-        return null;
-      }
-      if (err.status === 401) {
-        setErrorMessage(
-          err.message || "Your session has expired. Please sign in again to continue."
-        );
-        return null;
-      }
-      if (err.status === 403) {
-        setErrorMessage(
-          err.message || "You do not have permission to extend the selected booking."
-        );
-        return null;
-      }
-      if (err.status === 404) {
-        setErrorMessage(err.message || "The selected booking could not be found.");
-        return null;
-      }
-      setErrorMessage(err.message || fallbackError);
-      return null;
+    } else if (err instanceof Error && err.message) {
+      failureMessage = err.message;
     }
 
-    setErrorMessage(err instanceof Error && err.message ? err.message : fallbackError);
+    setErrorMessage(failureMessage);
+    setModalErrorMessage?.(failureMessage);
     return null;
   } finally {
     if (inFlightRef) {
       inFlightRef.current = null;
     }
     setBusyBookingId(null);
+  }
+}
+
+export interface StaffBookingCreateMutationInput {
+  payload: CreateBookingPayload;
+  scope: OperationsRoleScope;
+  busyBookingId: number | null;
+  isCreating: boolean;
+  inFlightRef?: { current: number | null };
+  setCreating: (creating: boolean) => void;
+  setSuccessMessage: (message: string | null) => void;
+  setErrorMessage: (message: string | null) => void;
+  setModalErrorMessage?: (message: string | null) => void;
+  onAvailabilityConflict?: () => void;
+  reloadData: () => void | Promise<void>;
+  onBookingCreated?: (booking: StaffBooking) => void;
+}
+
+export interface StaffBookingCreateMutationResult {
+  booking: StaffBooking;
+  refreshed: boolean;
+}
+
+/**
+ * Execute staff offline or walk-in booking creation via POST /api/bookings, sharing the synchronous
+ * inFlightRef mutation lock and preserving pending status (never confirms or records payment).
+ */
+export async function executeCreateStaffBooking(
+  input: StaffBookingCreateMutationInput
+): Promise<StaffBookingCreateMutationResult | null> {
+  const {
+    payload,
+    scope,
+    busyBookingId,
+    isCreating,
+    inFlightRef,
+    setCreating,
+    setSuccessMessage,
+    setErrorMessage,
+    setModalErrorMessage,
+    onAvailabilityConflict,
+    reloadData,
+    onBookingCreated,
+  } = input;
+
+  if (
+    isCreating ||
+    busyBookingId !== null ||
+    (inFlightRef !== undefined && inFlightRef.current !== null)
+  ) {
+    return null;
+  }
+
+  if ((!scope.isOwner && !scope.isBranchManager) || scope.missingAssignedBranch) {
+    const message =
+      "Your account does not have an authorized branch scope to create bookings.";
+    setSuccessMessage(null);
+    setErrorMessage(message);
+    setModalErrorMessage?.(message);
+    return null;
+  }
+
+  if (
+    typeof payload.user_id !== "number" ||
+    !Number.isSafeInteger(payload.user_id) ||
+    payload.user_id < 1
+  ) {
+    const message = "Select an active customer before creating a booking.";
+    setSuccessMessage(null);
+    setErrorMessage(message);
+    setModalErrorMessage?.(message);
+    return null;
+  }
+
+  if (
+    typeof payload.room_id !== "number" ||
+    !Number.isSafeInteger(payload.room_id) ||
+    payload.room_id < 1
+  ) {
+    const message = "Select an available room before creating a booking.";
+    setSuccessMessage(null);
+    setErrorMessage(message);
+    setModalErrorMessage?.(message);
+    return null;
+  }
+
+  if (
+    scope.isBranchManager &&
+    (typeof payload.branch_id !== "number" ||
+      !Number.isSafeInteger(payload.branch_id) ||
+      payload.branch_id !== scope.effectiveBranchId)
+  ) {
+    const message =
+      "Branch managers can only create bookings in their assigned branch.";
+    setSuccessMessage(null);
+    setErrorMessage(message);
+    setModalErrorMessage?.(message);
+    return null;
+  }
+
+  if (inFlightRef) {
+    inFlightRef.current = -1;
+  }
+  setSuccessMessage(null);
+  setErrorMessage(null);
+  setModalErrorMessage?.(null);
+  setCreating(true);
+
+  const fallbackError = "Unable to create booking.";
+
+  try {
+    const createdBooking = await createBooking(payload);
+
+    try {
+      await reloadData();
+    } catch (reloadErr) {
+      onBookingCreated?.(createdBooking);
+      const refreshError =
+        reloadErr instanceof Error && reloadErr.message
+          ? `Pending booking ${createdBooking.booking_reference} created on the server, but refreshing live dashboard data failed: ${reloadErr.message}`
+          : `Pending booking ${createdBooking.booking_reference} created on the server, but refreshing live dashboard data failed.`;
+      setSuccessMessage(null);
+      setErrorMessage(refreshError);
+      setModalErrorMessage?.(refreshError);
+      return { booking: createdBooking, refreshed: false };
+    }
+
+    onBookingCreated?.(createdBooking);
+    setModalErrorMessage?.(null);
+    setSuccessMessage(
+      `Pending booking ${createdBooking.booking_reference} created (${formatInr(createdBooking.total_amount)}). Confirm to lock the slot and record payments separately.`
+    );
+    return { booking: createdBooking, refreshed: true };
+  } catch (err) {
+    setSuccessMessage(null);
+    let failureMessage = fallbackError;
+    if (err instanceof ApiError) {
+      if (err.status === 409) {
+        onAvailabilityConflict?.();
+        try {
+          await reloadData();
+        } catch {
+          // Preserve conflict message below even if background reload fails
+        }
+        failureMessage = err.message
+          ? `${err.message} Room availability may have changed — refresh availability before retrying.`
+          : "Room availability may have changed or conflicts with another reservation. Refresh availability before retrying.";
+      } else if (err.status === 400) {
+        failureMessage = err.message || "Invalid booking creation details.";
+      } else if (err.status === 401) {
+        failureMessage =
+          err.message || "Your session has expired. Please sign in again to continue.";
+      } else if (err.status === 403) {
+        failureMessage =
+          err.message || "You do not have permission to create bookings for this branch or customer.";
+      } else if (err.status === 404) {
+        failureMessage =
+          err.message || "Selected customer or room could not be found.";
+      } else {
+        failureMessage = err.message || fallbackError;
+      }
+    } else if (err instanceof Error && err.message) {
+      failureMessage = err.message;
+    }
+
+    setErrorMessage(failureMessage);
+    setModalErrorMessage?.(failureMessage);
+    return null;
+  } finally {
+    if (inFlightRef) {
+      inFlightRef.current = null;
+    }
+    setCreating(false);
   }
 }
 
@@ -1416,9 +1819,15 @@ export interface OperationsDashboardViewProps {
   lifecycleError?: string | null;
   onCheckInBooking?: (bookingId: number) => void | Promise<void>;
   onCheckOutBooking?: (bookingId: number) => void | Promise<void>;
-  onExtendBooking?: (bookingId: number, payload: ExtendBookingPayload) => void | Promise<void>;
-  extensionFinancialSummary?: BookingFinancialSummary | null;
-  onDismissExtensionFinancialSummary?: () => void;
+  onConfirmBooking?: (bookingId: number) => void | Promise<void>;
+  onEditBooking?: (booking: StaffBooking) => void;
+  onCancelBooking?: (bookingId: number, cancellationReason?: string | null) => void | Promise<void>;
+  onMarkNoShowBooking?: (bookingId: number) => void | Promise<void>;
+  editingBooking?: StaffBooking | null;
+  onCloseEditBooking?: () => void;
+  onSubmitBookingEdit?: (bookingId: number, payload: UpdateBookingPayload) => void | Promise<void>;
+  bookingEditError?: string | null;
+  onDismissBookingEditError?: () => void;
   onDismissLifecycleSuccess?: () => void;
   onDismissLifecycleError?: () => void;
   bookingPayments?: BookingPaymentsResponse | null;
@@ -1436,8 +1845,46 @@ export interface OperationsDashboardViewProps {
   onRefundPayment?: (paymentId: number, payload: RefundPaymentPayload) => void | Promise<void>;
   onDismissPaymentSuccess?: () => void;
   onDismissPaymentError?: () => void;
+  createModalOpen?: boolean;
+  creatingBooking?: boolean;
+  bookingCreateError?: string | null;
+  availabilityInvalidationKey?: number;
+  onOpenCreateBooking?: () => void;
+  onCloseCreateBooking?: () => void;
+  onSubmitCreateBooking?: (payload: CreateBookingPayload) => void | Promise<void>;
+  onDismissBookingCreateError?: () => void;
   onRefreshDashboard: () => void;
   refreshingAny: boolean;
+  notificationsOpen?: boolean;
+  onToggleNotifications?: () => void;
+  unreadNotificationsCount?: number;
+  notifications?: readonly DashboardNotificationRecord[];
+  notificationsUnreadOnly?: boolean;
+  notificationsLoading?: boolean;
+  notificationsError?: string | null;
+  busyNotificationId?: number | null;
+  onToggleNotificationsUnreadOnly?: (val: boolean) => void;
+  onRefreshNotifications?: () => void;
+  onMarkNotificationRead?: (n: DashboardNotificationRecord) => void;
+  onInspectNotificationBooking?: (bookingId: number) => void;
+  queueBookings?: readonly StaffBooking[];
+  queueTab?: OperationalQueueTab;
+  queueLoading?: boolean;
+  queueError?: string | null;
+  onQueueTabChange?: (tab: OperationalQueueTab) => void;
+  onRetryQueue?: () => void;
+  ownerFeedbackData?: OwnerFeedbackListResponse | null;
+  ownerFeedbackSummary?: OwnerFeedbackSummaryResponse | null;
+  ownerFeedbackLoading?: boolean;
+  ownerFeedbackError?: string | null;
+  ownerFeedbackRatingFilter?: number | null;
+  ownerFeedbackDateFrom?: string;
+  ownerFeedbackDateTo?: string;
+  onOwnerFeedbackRatingFilterChange?: (r: number | null) => void;
+  onOwnerFeedbackDateFromChange?: (v: string) => void;
+  onOwnerFeedbackDateToChange?: (v: string) => void;
+  onOwnerFeedbackResetFilters?: () => void;
+  onRefreshOwnerFeedback?: () => void;
 }
 
 export function OperationsDashboardView({
@@ -1486,9 +1933,15 @@ export function OperationsDashboardView({
   lifecycleError = null,
   onCheckInBooking,
   onCheckOutBooking,
-  onExtendBooking,
-  extensionFinancialSummary = null,
-  onDismissExtensionFinancialSummary,
+  onConfirmBooking,
+  onEditBooking,
+  onCancelBooking,
+  onMarkNoShowBooking,
+  editingBooking = null,
+  onCloseEditBooking,
+  onSubmitBookingEdit,
+  bookingEditError = null,
+  onDismissBookingEditError,
   onDismissLifecycleSuccess,
   onDismissLifecycleError,
   bookingPayments = null,
@@ -1503,8 +1956,46 @@ export function OperationsDashboardView({
   onRefundPayment,
   onDismissPaymentSuccess,
   onDismissPaymentError,
+  createModalOpen = false,
+  creatingBooking = false,
+  bookingCreateError = null,
+  availabilityInvalidationKey = 0,
+  onOpenCreateBooking,
+  onCloseCreateBooking,
+  onSubmitCreateBooking,
+  onDismissBookingCreateError,
   onRefreshDashboard,
   refreshingAny,
+  notificationsOpen = false,
+  onToggleNotifications,
+  unreadNotificationsCount = 0,
+  notifications = [],
+  notificationsUnreadOnly = false,
+  notificationsLoading = false,
+  notificationsError = null,
+  busyNotificationId = null,
+  onToggleNotificationsUnreadOnly,
+  onRefreshNotifications,
+  onMarkNotificationRead,
+  onInspectNotificationBooking,
+  queueBookings = [],
+  queueTab = "arrivals",
+  queueLoading = false,
+  queueError = null,
+  onQueueTabChange,
+  onRetryQueue,
+  ownerFeedbackData = null,
+  ownerFeedbackSummary = null,
+  ownerFeedbackLoading = false,
+  ownerFeedbackError = null,
+  ownerFeedbackRatingFilter = null,
+  ownerFeedbackDateFrom = "",
+  ownerFeedbackDateTo = "",
+  onOwnerFeedbackRatingFilterChange,
+  onOwnerFeedbackDateFromChange,
+  onOwnerFeedbackDateToChange,
+  onOwnerFeedbackResetFilters,
+  onRefreshOwnerFeedback,
 }: OperationsDashboardViewProps) {
   const selectedBranch = useMemo(
     () => branches.find((branch) => branch.id === scope.effectiveBranchId) ?? null,
@@ -1550,6 +2041,38 @@ export function OperationsDashboardView({
 
             <div className="ops-inline-badges">
               {user ? <span className="badge badge-gold">{roleBadgeLabel}</span> : null}
+              {onToggleNotifications ? (
+                <Button
+                  variant={notificationsOpen ? "primary" : "secondary"}
+                  size="sm"
+                  onClick={onToggleNotifications}
+                  aria-expanded={notificationsOpen}
+                  aria-label="Toggle manager notifications"
+                >
+                  <Bell size={15} aria-hidden="true" />
+                  <span>Alerts</span>
+                  <span
+                    className={`badge ${
+                      unreadNotificationsCount > 0 ? "badge-warning" : "badge-neutral"
+                    }`}
+                  >
+                    {unreadNotificationsCount}
+                  </span>
+                </Button>
+              ) : null}
+              {(scope.isOwner || scope.isBranchManager) &&
+              !scope.missingAssignedBranch &&
+              onOpenCreateBooking ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={onOpenCreateBooking}
+                  disabled={creatingBooking}
+                >
+                  <CalendarPlus size={15} aria-hidden="true" />
+                  Create Booking
+                </Button>
+              ) : null}
               <Button
                 variant="secondary"
                 size="sm"
@@ -1559,7 +2082,7 @@ export function OperationsDashboardView({
                 <RefreshCw size={15} aria-hidden="true" />
                 {refreshingAny ? "Refreshing..." : "Refresh Dashboard"}
               </Button>
-              <ButtonLink to="/manage/rooms" variant="primary" size="sm">
+              <ButtonLink to="/manage/rooms" variant="secondary" size="sm">
                 Manage Rooms
               </ButtonLink>
             </div>
@@ -1641,6 +2164,21 @@ export function OperationsDashboardView({
                 <span className="badge badge-navy">Branch-Scoped View</span>
               </div>
             )}
+
+            {notificationsOpen && onRefreshNotifications && onMarkNotificationRead && onToggleNotificationsUnreadOnly ? (
+              <NotificationsPanel
+                notifications={notifications}
+                unreadCount={unreadNotificationsCount}
+                unreadOnly={notificationsUnreadOnly}
+                loading={notificationsLoading}
+                error={notificationsError}
+                busyNotificationId={busyNotificationId}
+                onToggleUnreadOnly={onToggleNotificationsUnreadOnly}
+                onRefresh={onRefreshNotifications}
+                onMarkRead={onMarkNotificationRead}
+                onInspectBooking={onInspectNotificationBooking}
+              />
+            ) : null}
 
             {scope.isOwner && branchesError ? (
               <div className="avail-banner avail-banner-warning" role="alert">
@@ -1769,6 +2307,35 @@ export function OperationsDashboardView({
               onDismissError={onDismissRoomStatusError}
             />
 
+            {/* Operational Queues (Arrivals, Departures, Pending, No-Show) */}
+            {onQueueTabChange && onRetryQueue && onSelectBooking ? (
+              <OperationalQueuesSection
+                bookings={queueBookings}
+                activeTab={queueTab}
+                loading={queueLoading}
+                error={queueError}
+                busyBookingId={busyBookingId}
+                onTabChange={onQueueTabChange}
+                onRetry={onRetryQueue}
+                onSelectBooking={onSelectBooking}
+                onConfirmBooking={(booking) => {
+                  void onConfirmBooking?.(booking.id);
+                }}
+                onCheckInBooking={(booking) => {
+                  void onCheckInBooking?.(booking.id);
+                }}
+                onCheckOutBooking={(booking) => {
+                  void onCheckOutBooking?.(booking.id);
+                }}
+                onCancelBooking={(booking) => {
+                  void onCancelBooking?.(booking.id);
+                }}
+                onMarkNoShow={(booking) => {
+                  void onMarkNoShowBooking?.(booking.id);
+                }}
+              />
+            ) : null}
+
             {/* Bookings Filters + Table */}
             <BookingOverviewFilters
               value={filters}
@@ -1806,9 +2373,10 @@ export function OperationsDashboardView({
               busyBookingId={busyBookingId}
               onCheckIn={onCheckInBooking ?? (() => {})}
               onCheckOut={onCheckOutBooking ?? (() => {})}
-              onExtend={onExtendBooking}
-              extensionFinancialSummary={extensionFinancialSummary}
-              onDismissFinancialSummary={onDismissExtensionFinancialSummary}
+              onConfirm={onConfirmBooking}
+              onEdit={onEditBooking}
+              onCancel={onCancelBooking}
+              onMarkNoShow={onMarkNoShowBooking}
               successMessage={displayedLifecycleSuccess}
               errorMessage={displayedLifecycleError}
               onDismissSuccess={onDismissLifecycleSuccess}
@@ -1834,6 +2402,64 @@ export function OperationsDashboardView({
             />
           </div>
         )}
+
+        {scope.isOwner && !scope.missingAssignedBranch && onRefreshOwnerFeedback ? (
+          <div style={{ marginTop: "var(--space-5)" }}>
+            <OwnerFeedbackSection
+              feedback={ownerFeedbackData?.feedback ?? []}
+              summary={ownerFeedbackSummary ?? ownerFeedbackData?.summary ?? null}
+              branches={branches}
+              branchFilter={selectedBranchId}
+              ratingFilter={ownerFeedbackRatingFilter}
+              dateFrom={ownerFeedbackDateFrom}
+              dateTo={ownerFeedbackDateTo}
+              loading={ownerFeedbackLoading}
+              error={ownerFeedbackError}
+              onBranchFilterChange={onBranchChange}
+              onRatingFilterChange={onOwnerFeedbackRatingFilterChange ?? (() => undefined)}
+              onDateFromChange={onOwnerFeedbackDateFromChange ?? (() => undefined)}
+              onDateToChange={onOwnerFeedbackDateToChange ?? (() => undefined)}
+              onResetFilters={onOwnerFeedbackResetFilters ?? (() => undefined)}
+              onRefresh={onRefreshOwnerFeedback}
+            />
+          </div>
+        ) : null}
+
+        <BookingEditModal
+          isOpen={Boolean(editingBooking)}
+          booking={editingBooking}
+          room={
+            editingBooking
+              ? rooms.find((room) => room.id === editingBooking.room_id) ?? null
+              : null
+          }
+          scope={scope}
+          bookingPayments={
+            bookingPayments && editingBooking && bookingPayments.booking_id === editingBooking.id
+              ? bookingPayments
+              : null
+          }
+          busyBookingId={busyBookingId}
+          serverError={bookingEditError}
+          onDismissServerError={onDismissBookingEditError}
+          onClose={onCloseEditBooking ?? (() => {})}
+          onSubmit={onSubmitBookingEdit ?? (() => {})}
+        />
+
+        {(scope.isOwner || scope.isBranchManager) && !scope.missingAssignedBranch ? (
+          <StaffBookingCreateModal
+            isOpen={createModalOpen}
+            scope={scope}
+            user={user}
+            branches={branches}
+            isSubmitting={creatingBooking}
+            serverError={bookingCreateError}
+            availabilityInvalidationKey={availabilityInvalidationKey}
+            onDismissServerError={onDismissBookingCreateError}
+            onClose={onCloseCreateBooking ?? (() => {})}
+            onSubmit={onSubmitCreateBooking ?? (() => {})}
+          />
+        ) : null}
       </div>
     </section>
   );
@@ -1852,8 +2478,12 @@ export function OperationsPage() {
   const [roomStatusError, setRoomStatusError] = useState<string | null>(null);
   const roomMutationInFlightRef = useRef<number | null>(null);
   const [selectedBooking, setSelectedBooking] = useState<StaffBooking | null>(null);
-  const [extensionFinancialSummary, setExtensionFinancialSummary] =
-    useState<BookingFinancialSummary | null>(null);
+  const [createModalOpen, setCreateModalOpen] = useState<boolean>(false);
+  const [creatingBooking, setCreatingBooking] = useState<boolean>(false);
+  const [bookingCreateError, setBookingCreateError] = useState<string | null>(null);
+  const [availabilityInvalidationNonce, setAvailabilityInvalidationNonce] = useState<number>(0);
+  const [editingBooking, setEditingBooking] = useState<StaffBooking | null>(null);
+  const [bookingEditError, setBookingEditError] = useState<string | null>(null);
   const [busyBookingId, setBusyBookingId] = useState<number | null>(null);
   const [lifecycleSuccess, setLifecycleSuccess] = useState<string | null>(null);
   const [lifecycleError, setLifecycleError] = useState<string | null>(null);
@@ -1863,11 +2493,23 @@ export function OperationsPage() {
   const [bookingPaymentsLoading, setBookingPaymentsLoading] = useState<boolean>(false);
   const [bookingPaymentsError, setBookingPaymentsError] = useState<string | null>(null);
   const [bookingPaymentsReloadNonce, setBookingPaymentsReloadNonce] = useState<number>(0);
+  const bookingPaymentsReloadNonceRef = useRef<number>(0);
+  const bookingPaymentsWaitersRef = useRef<ReloadWaiter[]>([]);
+  const isBookingPaymentsMountedRef = useRef<boolean>(true);
   const bookingPaymentsRequestIdRef = useRef<number>(0);
   const lastLoadedPaymentsBookingIdRef = useRef<number | null>(null);
   const [busyPaymentId, setBusyPaymentId] = useState<number | null>(null);
   const [paymentSuccess, setPaymentSuccess] = useState<string | null>(null);
   const [paymentError, setPaymentError] = useState<string | null>(null);
+
+  // Notifications, Operational Queues, and Owner Feedback states
+  const [notificationsOpen, setNotificationsOpen] = useState<boolean>(false);
+  const [notificationsUnreadOnly, setNotificationsUnreadOnly] = useState<boolean>(false);
+  const [busyNotificationId, setBusyNotificationId] = useState<number | null>(null);
+  const [queueTab, setQueueTab] = useState<OperationalQueueTab>("arrivals");
+  const [ownerFeedbackRatingFilter, setOwnerFeedbackRatingFilter] = useState<number | null>(null);
+  const [ownerFeedbackDateFrom, setOwnerFeedbackDateFrom] = useState<string>("");
+  const [ownerFeedbackDateTo, setOwnerFeedbackDateTo] = useState<string>("");
 
   const scope = useMemo(
     () => resolveOperationsScope(user, selectedBranchId),
@@ -1918,7 +2560,7 @@ export function OperationsPage() {
   );
 
   // 2. All-branch rooms (Owner only — stays independent of selectedBranchId)
-  const allRoomsState = useAsyncData<StaffRoom[] | null>(
+  const allRoomsState = useTrackedAsyncData<StaffRoom[] | null>(
     (signal) =>
       canLoadDashboard && scope.isOwner ? fetchStaffRooms(undefined, signal) : Promise.resolve(null),
     [canLoadDashboard, scope.isOwner]
@@ -1928,7 +2570,7 @@ export function OperationsPage() {
   const needsScopedRoomsFetch =
     canLoadDashboard && (!scope.isOwner || scope.effectiveBranchId !== null);
 
-  const scopedRoomsState = useAsyncData<StaffRoom[] | null>(
+  const scopedRoomsState = useTrackedAsyncData<StaffRoom[] | null>(
     (signal) =>
       needsScopedRoomsFetch
         ? fetchStaffRooms({ branch_id: scope.effectiveBranchId }, signal)
@@ -1953,7 +2595,7 @@ export function OperationsPage() {
   );
 
   // 5. Server booking counts (using pagination.total with limit: 1)
-  const bookingCountsState = useAsyncData<OperationsBookingCounts | null>(
+  const bookingCountsState = useTrackedAsyncData<OperationsBookingCounts | null>(
     (signal) =>
       canLoadDashboard
         ? fetchOperationsBookingCounts({
@@ -1969,12 +2611,13 @@ export function OperationsPage() {
       scope.isBranchManager,
       todayRange.from,
       todayRange.to,
-    ]
+    ],
+    (data) => data?.error ?? null
   );
 
   // 6. Owner per-branch comparison payment/booking metrics
   const activeBranches = branchesState.data ?? EMPTY_BRANCHES;
-  const branchMetricsState = useAsyncData<Record<number, BranchOperationalMetricsInput>>(
+  const branchMetricsState = useTrackedAsyncData<Record<number, BranchOperationalMetricsInput>>(
     (signal) => {
       if (!canLoadDashboard || !scope.isOwner || activeBranches.length === 0) {
         return Promise.resolve({});
@@ -2006,7 +2649,7 @@ export function OperationsPage() {
     [filters, debouncedSearch, scope.effectiveBranchId, page]
   );
 
-  const bookingsState = useAsyncData<BookingsListResponse | null>(
+  const bookingsState = useTrackedAsyncData<BookingsListResponse | null>(
     (signal) => {
       if (!canLoadDashboard || !bookingsQueryFilters) {
         return Promise.resolve(null);
@@ -2014,6 +2657,124 @@ export function OperationsPage() {
       return fetchBookings(bookingsQueryFilters, signal);
     },
     [canLoadDashboard, bookingsQueryFilters]
+  );
+
+  // 8. Operational queue snapshot (active-window bookings up to 100 in current scope)
+  const queueBookingsState = useTrackedAsyncData<BookingsListResponse | null>(
+    (signal) =>
+      canLoadDashboard
+        ? fetchBookings(
+            {
+              branch_id: scope.effectiveBranchId,
+              limit: 100,
+              page: 1,
+            },
+            signal
+          )
+        : Promise.resolve(null),
+    [canLoadDashboard, scope.effectiveBranchId]
+  );
+
+  // 9. Manager notifications (unread count + feed when open)
+  const unreadNotificationsState = useAsyncData(
+    (signal) =>
+      canLoadDashboard
+        ? fetchUnreadNotificationCount(scope.effectiveBranchId, signal)
+        : Promise.resolve(null),
+    [canLoadDashboard, scope.effectiveBranchId]
+  );
+
+  const notificationsState = useAsyncData(
+    (signal) =>
+      canLoadDashboard && notificationsOpen
+        ? fetchNotifications(
+            {
+              branch_id: scope.effectiveBranchId,
+              is_read: notificationsUnreadOnly ? false : undefined,
+              limit: 20,
+              page: 1,
+            },
+            signal
+          )
+        : Promise.resolve(null),
+    [canLoadDashboard, notificationsOpen, scope.effectiveBranchId, notificationsUnreadOnly]
+  );
+
+  // Refresh unread count gently on window focus/visibility restore or 60s interval without excessive polling
+  useEffect(() => {
+    if (!canLoadDashboard) {
+      return;
+    }
+    const refreshAlerts = () => {
+      unreadNotificationsState.reload();
+      if (notificationsOpen) {
+        notificationsState.reload();
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        refreshAlerts();
+      }
+    };
+    const timer = window.setInterval(refreshAlerts, 60_000);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+    return () => {
+      window.clearInterval(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
+    };
+  }, [canLoadDashboard, notificationsOpen, unreadNotificationsState, notificationsState]);
+
+  // 10. Owner-only customer feedback overview & listing
+  const ownerFeedbackState = useAsyncData<OwnerFeedbackListResponse | null>(
+    (signal) =>
+      canLoadDashboard && scope.isOwner
+        ? fetchOwnerFeedback(
+            {
+              branch_id: scope.effectiveBranchId,
+              rating: ownerFeedbackRatingFilter,
+              date_from: ownerFeedbackDateFrom || undefined,
+              date_to: ownerFeedbackDateTo || undefined,
+              limit: 10,
+              page: 1,
+            },
+            signal
+          )
+        : Promise.resolve(null),
+    [
+      canLoadDashboard,
+      scope.isOwner,
+      scope.effectiveBranchId,
+      ownerFeedbackRatingFilter,
+      ownerFeedbackDateFrom,
+      ownerFeedbackDateTo,
+    ]
+  );
+
+  const ownerFeedbackSummaryState = useAsyncData<OwnerFeedbackSummaryResponse | null>(
+    (signal) =>
+      canLoadDashboard && scope.isOwner
+        ? fetchOwnerFeedbackSummary(
+            {
+              branch_id: scope.effectiveBranchId,
+              rating: ownerFeedbackRatingFilter,
+              date_from: ownerFeedbackDateFrom || undefined,
+              date_to: ownerFeedbackDateTo || undefined,
+            },
+            signal
+          )
+        : Promise.resolve(null),
+    [
+      canLoadDashboard,
+      scope.isOwner,
+      scope.effectiveBranchId,
+      ownerFeedbackRatingFilter,
+      ownerFeedbackDateFrom,
+      ownerFeedbackDateTo,
+    ]
   );
 
   // Derived room view (reuse allRooms when Owner views All Active Branches)
@@ -2075,19 +2836,10 @@ export function OperationsPage() {
     if (lifecycleSuccess && lifecycleRefreshError) {
       setLifecycleSuccess(null);
       setLifecycleError(
-        `Booking status updated on the server, but refreshing live dashboard data failed: ${lifecycleRefreshError}`
+        `Booking action succeeded on the server, but refreshing live dashboard data failed: ${lifecycleRefreshError}`
       );
     }
   }, [lifecycleSuccess, lifecycleRefreshError]);
-
-  useEffect(() => {
-    if (
-      !selectedBooking ||
-      (extensionFinancialSummary && extensionFinancialSummary.booking_id !== selectedBooking.id)
-    ) {
-      setExtensionFinancialSummary(null);
-    }
-  }, [selectedBooking, extensionFinancialSummary]);
 
   const resolvedSelectedBooking = useMemo(
     () =>
@@ -2099,8 +2851,20 @@ export function OperationsPage() {
     [selectedBooking, bookingsState.data, activeRoomsList]
   );
 
+  useEffect(() => {
+    isBookingPaymentsMountedRef.current = true;
+    return () => {
+      isBookingPaymentsMountedRef.current = false;
+      const waiters = bookingPaymentsWaitersRef.current.splice(0);
+      for (const waiter of waiters) {
+        waiter.resolve();
+      }
+    };
+  }, []);
+
   // Selected-booking payment history & authoritative balance with stale-response protection
   useEffect(() => {
+    const startedNonce = bookingPaymentsReloadNonceRef.current;
     const targetBooking = resolvedSelectedBooking;
     const targetBookingId = targetBooking?.id ?? null;
 
@@ -2110,6 +2874,7 @@ export function OperationsPage() {
       setBookingPaymentsData(null);
       setBookingPaymentsError(null);
       setBookingPaymentsLoading(false);
+      settleWaitersForNonce(bookingPaymentsWaitersRef, startedNonce);
       return;
     }
 
@@ -2136,6 +2901,7 @@ export function OperationsPage() {
         setBookingPaymentsData(result);
         setBookingPaymentsError(null);
         setBookingPaymentsLoading(false);
+        settleWaitersForNonce(bookingPaymentsWaitersRef, startedNonce);
       })
       .catch((err: unknown) => {
         if (
@@ -2148,6 +2914,7 @@ export function OperationsPage() {
         const message = extractErrorMessage(err, "Unable to load booking payment ledger.");
         setBookingPaymentsError(message);
         setBookingPaymentsLoading(false);
+        settleWaitersForNonce(bookingPaymentsWaitersRef, startedNonce, new Error(message));
       });
 
     return () => {
@@ -2298,6 +3065,16 @@ export function OperationsPage() {
       ? allRoomsState.error
       : null;
 
+  const resolvedEditingBooking = useMemo(
+    () =>
+      resolveSelectedBookingWithLiveData(
+        editingBooking,
+        bookingsState.data?.bookings ?? null,
+        activeRoomsList ?? null
+      ),
+    [editingBooking, bookingsState.data, activeRoomsList]
+  );
+
   const handleBranchChange = useCallback(
     (nextBranchId: number | null) => {
       if (!scope.canSelectBranch) {
@@ -2309,7 +3086,10 @@ export function OperationsPage() {
       setRoomStatusSuccess(null);
       setRoomStatusError(null);
       setSelectedBooking(null);
-      setExtensionFinancialSummary(null);
+      setCreateModalOpen(false);
+      setBookingCreateError(null);
+      setEditingBooking(null);
+      setBookingEditError(null);
       setLifecycleSuccess(null);
       setLifecycleError(null);
       setBookingPaymentsData(null);
@@ -2323,34 +3103,104 @@ export function OperationsPage() {
 
   const reloadBookingPayments = useCallback(() => {
     if (resolvedSelectedBooking) {
+      bookingPaymentsReloadNonceRef.current += 1;
       setBookingPaymentsReloadNonce((n) => n + 1);
     }
   }, [resolvedSelectedBooking]);
 
-  const reloadSyncedRooms = useCallback(() => {
+  const reloadBookingPaymentsAsync = useCallback(() => {
+    if (!canLoadDashboard || !resolvedSelectedBooking) {
+      return Promise.resolve();
+    }
+    const nextNonce = bookingPaymentsReloadNonceRef.current + 1;
+    bookingPaymentsReloadNonceRef.current = nextNonce;
+    return new Promise<void>((resolve, reject) => {
+      if (!isBookingPaymentsMountedRef.current) {
+        resolve();
+        return;
+      }
+      bookingPaymentsWaitersRef.current.push({
+        targetNonce: nextNonce,
+        resolve,
+        reject,
+      });
+      setBookingPaymentsReloadNonce((n) => n + 1);
+    });
+  }, [canLoadDashboard, resolvedSelectedBooking]);
+
+  const reloadSyncedRooms = useCallback(async () => {
+    const tasks: TrackedReloadTask[] = [];
     if (scope.isOwner) {
-      allRoomsState.reload();
+      tasks.push({
+        label: "Unable to refresh portfolio room data",
+        promise: allRoomsState.reloadAsync(),
+      });
     }
     if (needsScopedRoomsFetch) {
-      scopedRoomsState.reload();
+      tasks.push({
+        label: "Unable to refresh live room data",
+        promise: scopedRoomsState.reloadAsync(),
+      });
     }
-  }, [scope.isOwner, needsScopedRoomsFetch, allRoomsState, scopedRoomsState]);
-
-  const reloadLifecycleSyncedData = useCallback(() => {
-    bookingsState.reload();
-    bookingCountsState.reload();
-    reloadSyncedRooms();
-    reloadBookingPayments();
-    if (scope.isOwner) {
-      branchMetricsState.reload();
-    }
+    await awaitTrackedReloadTasks(tasks);
   }, [
-    bookingsState,
-    bookingCountsState,
-    reloadSyncedRooms,
-    reloadBookingPayments,
     scope.isOwner,
-    branchMetricsState,
+    needsScopedRoomsFetch,
+    allRoomsState.reloadAsync,
+    scopedRoomsState.reloadAsync,
+  ]);
+
+  const reloadLifecycleSyncedData = useCallback(async () => {
+    const tasks: TrackedReloadTask[] = [
+      {
+        label: "Unable to refresh booking list",
+        promise: bookingsState.reloadAsync(),
+      },
+      {
+        label: "Unable to refresh operational queues",
+        promise: queueBookingsState.reloadAsync(),
+      },
+      {
+        label: "Unable to refresh operational booking counts",
+        promise: bookingCountsState.reloadAsync(),
+      },
+    ];
+    if (scope.isOwner) {
+      tasks.push({
+        label: "Unable to refresh portfolio room data",
+        promise: allRoomsState.reloadAsync(),
+      });
+    }
+    if (needsScopedRoomsFetch) {
+      tasks.push({
+        label: "Unable to refresh live room data",
+        promise: scopedRoomsState.reloadAsync(),
+      });
+    }
+    if (resolvedSelectedBooking) {
+      tasks.push({
+        label: "Unable to refresh booking payments",
+        promise: reloadBookingPaymentsAsync(),
+      });
+    }
+    if (scope.isOwner) {
+      tasks.push({
+        label: "Unable to refresh branch comparison metrics",
+        promise: branchMetricsState.reloadAsync(),
+      });
+    }
+    await awaitTrackedReloadTasks(tasks);
+  }, [
+    bookingsState.reloadAsync,
+    queueBookingsState.reloadAsync,
+    bookingCountsState.reloadAsync,
+    scope.isOwner,
+    allRoomsState.reloadAsync,
+    needsScopedRoomsFetch,
+    scopedRoomsState.reloadAsync,
+    resolvedSelectedBooking,
+    reloadBookingPaymentsAsync,
+    branchMetricsState.reloadAsync,
   ]);
 
   const reloadPaymentSyncedData = useCallback(() => {
@@ -2394,7 +3244,8 @@ export function OperationsPage() {
   const handleSelectBooking = useCallback((booking: StaffBooking) => {
     setLifecycleSuccess(null);
     setLifecycleError(null);
-    setExtensionFinancialSummary(null);
+    setEditingBooking(null);
+    setBookingEditError(null);
     setPaymentSuccess(null);
     setPaymentError(null);
     setSelectedBooking((prev) => {
@@ -2412,21 +3263,30 @@ export function OperationsPage() {
     bookingPaymentsRequestIdRef.current += 1;
     lastLoadedPaymentsBookingIdRef.current = null;
     setSelectedBooking(null);
-    setExtensionFinancialSummary(null);
+    setEditingBooking(null);
+    setBookingEditError(null);
     setBookingPaymentsData(null);
     setBookingPaymentsError(null);
     setPaymentSuccess(null);
     setPaymentError(null);
   }, []);
 
-  const handleCheckInBooking = useCallback(
-    async (bookingId: number) => {
-      await executeBookingLifecycleAction({
+  const runLifecycleTransition = useCallback(
+    async (
+      bookingId: number,
+      action: BookingLifecycleActionKind,
+      cancellationReason?: string | null
+    ) => {
+      const updated = await executeBookingLifecycleAction({
         bookingId,
-        action: "check_in",
+        action,
+        cancellationReason,
         scope,
         booking: resolvedSelectedBooking,
-        bookings: bookingsState.data?.bookings ?? [],
+        bookings: [
+          ...(bookingsState.data?.bookings ?? []),
+          ...(queueBookingsState.data?.bookings ?? []),
+        ],
         busyBookingId,
         inFlightRef: lifecycleMutationInFlightRef,
         setBusyBookingId,
@@ -2435,49 +3295,141 @@ export function OperationsPage() {
         reloadData: reloadLifecycleSyncedData,
         onBookingUpdated: setSelectedBooking,
       });
+      if (updated) {
+        setEditingBooking(null);
+        setBookingEditError(null);
+      }
     },
-    [scope, resolvedSelectedBooking, bookingsState.data, busyBookingId, reloadLifecycleSyncedData]
+    [scope, resolvedSelectedBooking, bookingsState.data, queueBookingsState.data, busyBookingId, reloadLifecycleSyncedData]
+  );
+
+  const handleConfirmBooking = useCallback(
+    async (bookingId: number) => runLifecycleTransition(bookingId, "confirm"),
+    [runLifecycleTransition]
+  );
+
+  const handleCheckInBooking = useCallback(
+    async (bookingId: number) => runLifecycleTransition(bookingId, "check_in"),
+    [runLifecycleTransition]
   );
 
   const handleCheckOutBooking = useCallback(
-    async (bookingId: number) => {
-      await executeBookingLifecycleAction({
-        bookingId,
-        action: "check_out",
-        scope,
-        booking: resolvedSelectedBooking,
-        bookings: bookingsState.data?.bookings ?? [],
-        busyBookingId,
-        inFlightRef: lifecycleMutationInFlightRef,
-        setBusyBookingId,
-        setSuccessMessage: setLifecycleSuccess,
-        setErrorMessage: setLifecycleError,
-        reloadData: reloadLifecycleSyncedData,
-        onBookingUpdated: setSelectedBooking,
-      });
-    },
-    [scope, resolvedSelectedBooking, bookingsState.data, busyBookingId, reloadLifecycleSyncedData]
+    async (bookingId: number) => runLifecycleTransition(bookingId, "check_out"),
+    [runLifecycleTransition]
   );
 
-  const handleExtendBooking = useCallback(
-    async (bookingId: number, payload: ExtendBookingPayload) => {
-      await executeBookingExtension({
+  const handleCancelBooking = useCallback(
+    async (bookingId: number, cancellationReason?: string | null) =>
+      runLifecycleTransition(bookingId, "cancel", cancellationReason),
+    [runLifecycleTransition]
+  );
+
+  const handleMarkNoShowBooking = useCallback(
+    async (bookingId: number) => runLifecycleTransition(bookingId, "no_show"),
+    [runLifecycleTransition]
+  );
+
+  const handleEditBookingClick = useCallback(
+    (booking: StaffBooking) => {
+      const editBlockReason = getEditBookingBlockReason(booking, scope);
+      if (editBlockReason) {
+        setLifecycleSuccess(null);
+        setLifecycleError(editBlockReason);
+        setEditingBooking(null);
+        setBookingEditError(null);
+        return;
+      }
+      setBookingEditError(null);
+      setEditingBooking(booking);
+    },
+    [scope]
+  );
+
+  const handleUpdateBooking = useCallback(
+    async (bookingId: number, payload: UpdateBookingPayload) => {
+      const result = await executeUpdateStaffBooking({
         bookingId,
         payload,
         scope,
-        booking: resolvedSelectedBooking,
+        booking: resolvedEditingBooking ?? resolvedSelectedBooking,
         bookings: bookingsState.data?.bookings ?? [],
         busyBookingId,
         inFlightRef: lifecycleMutationInFlightRef,
         setBusyBookingId,
         setSuccessMessage: setLifecycleSuccess,
         setErrorMessage: setLifecycleError,
+        setModalErrorMessage: setBookingEditError,
         reloadData: reloadLifecycleSyncedData,
-        onBookingUpdated: setSelectedBooking,
-        onFinancialSummary: setExtensionFinancialSummary,
+        onBookingUpdated: (updatedBooking) => {
+          setSelectedBooking(updatedBooking);
+          setEditingBooking((prev) => (prev?.id === updatedBooking.id ? updatedBooking : prev));
+        },
       });
+      if (result?.refreshed) {
+        setEditingBooking(null);
+        setBookingEditError(null);
+      }
     },
-    [scope, resolvedSelectedBooking, bookingsState.data, busyBookingId, reloadLifecycleSyncedData]
+    [
+      scope,
+      resolvedEditingBooking,
+      resolvedSelectedBooking,
+      bookingsState.data,
+      busyBookingId,
+      reloadLifecycleSyncedData,
+    ]
+  );
+
+  const handleOpenCreateBooking = useCallback(() => {
+    if ((!scope.isOwner && !scope.isBranchManager) || scope.missingAssignedBranch) {
+      return;
+    }
+    setBookingCreateError(null);
+    setCreateModalOpen(true);
+  }, [scope.isOwner, scope.isBranchManager, scope.missingAssignedBranch]);
+
+  const handleCloseCreateBooking = useCallback(() => {
+    if (creatingBooking) {
+      return;
+    }
+    setCreateModalOpen(false);
+    setBookingCreateError(null);
+  }, [creatingBooking]);
+
+  const handleCreateBooking = useCallback(
+    async (payload: CreateBookingPayload) => {
+      const result = await executeCreateStaffBooking({
+        payload,
+        scope,
+        busyBookingId,
+        isCreating: creatingBooking,
+        inFlightRef: lifecycleMutationInFlightRef,
+        setCreating: setCreatingBooking,
+        setSuccessMessage: setLifecycleSuccess,
+        setErrorMessage: setLifecycleError,
+        setModalErrorMessage: setBookingCreateError,
+        onAvailabilityConflict: () => {
+          setAvailabilityInvalidationNonce((n) => n + 1);
+        },
+        reloadData: reloadLifecycleSyncedData,
+        onBookingCreated: (createdBooking) => {
+          setEditingBooking(null);
+          setBookingEditError(null);
+          setPaymentSuccess(null);
+          setPaymentError(null);
+          bookingPaymentsRequestIdRef.current += 1;
+          lastLoadedPaymentsBookingIdRef.current = null;
+          setBookingPaymentsData(null);
+          setBookingPaymentsError(null);
+          setSelectedBooking(createdBooking);
+        },
+      });
+      if (result !== null) {
+        setCreateModalOpen(false);
+        setBookingCreateError(null);
+      }
+    },
+    [scope, busyBookingId, creatingBooking, reloadLifecycleSyncedData]
   );
 
   const handleCreatePayment = useCallback(
@@ -2623,6 +3575,15 @@ export function OperationsPage() {
     paymentSummaryState.reload();
     bookingCountsState.reload();
     bookingsState.reload();
+    queueBookingsState.reload();
+    unreadNotificationsState.reload();
+    if (notificationsOpen) {
+      notificationsState.reload();
+    }
+    if (scope.isOwner) {
+      ownerFeedbackState.reload();
+      ownerFeedbackSummaryState.reload();
+    }
     reloadBookingPayments();
   }, [
     scope.isOwner,
@@ -2634,8 +3595,53 @@ export function OperationsPage() {
     paymentSummaryState,
     bookingCountsState,
     bookingsState,
+    queueBookingsState,
+    unreadNotificationsState,
+    notificationsOpen,
+    notificationsState,
+    ownerFeedbackState,
+    ownerFeedbackSummaryState,
     reloadBookingPayments,
   ]);
+
+  const handleMarkNotificationRead = useCallback(
+    async (notification: DashboardNotificationRecord) => {
+      if (notification.is_read || busyNotificationId === notification.id) {
+        return;
+      }
+      setBusyNotificationId(notification.id);
+      try {
+        await markNotificationRead(notification.id);
+        unreadNotificationsState.reload();
+        notificationsState.reload();
+      } finally {
+        setBusyNotificationId(null);
+      }
+    },
+    [busyNotificationId, unreadNotificationsState, notificationsState]
+  );
+
+  const handleInspectNotificationBooking = useCallback(
+    async (bookingId: number) => {
+      const cached =
+        bookingsState.data?.bookings.find((b) => b.id === bookingId) ??
+        queueBookingsState.data?.bookings.find((b) => b.id === bookingId);
+      if (cached) {
+        setSelectedBooking(cached);
+        return;
+      }
+      try {
+        const res = await fetchBookings({ booking_id: bookingId, limit: 1 });
+        const found = res.bookings[0];
+        if (found) {
+          setSelectedBooking(found);
+        }
+      } catch {
+        // Handled cleanly without breaking notification feed
+      }
+    },
+    [bookingsState.data, queueBookingsState.data]
+  );
 
   const refreshingAny =
     branchesState.loading ||
@@ -2694,9 +3700,18 @@ export function OperationsPage() {
       lifecycleError={lifecycleError}
       onCheckInBooking={handleCheckInBooking}
       onCheckOutBooking={handleCheckOutBooking}
-      onExtendBooking={handleExtendBooking}
-      extensionFinancialSummary={extensionFinancialSummary}
-      onDismissExtensionFinancialSummary={() => setExtensionFinancialSummary(null)}
+      onConfirmBooking={handleConfirmBooking}
+      onEditBooking={handleEditBookingClick}
+      onCancelBooking={handleCancelBooking}
+      onMarkNoShowBooking={handleMarkNoShowBooking}
+      editingBooking={resolvedEditingBooking}
+      onCloseEditBooking={() => {
+        setEditingBooking(null);
+        setBookingEditError(null);
+      }}
+      onSubmitBookingEdit={handleUpdateBooking}
+      bookingEditError={bookingEditError}
+      onDismissBookingEditError={() => setBookingEditError(null)}
       onDismissLifecycleSuccess={() => setLifecycleSuccess(null)}
       onDismissLifecycleError={() => setLifecycleError(null)}
       bookingPayments={bookingPaymentsData}
@@ -2711,8 +3726,64 @@ export function OperationsPage() {
       onRefundPayment={handleRefundPayment}
       onDismissPaymentSuccess={() => setPaymentSuccess(null)}
       onDismissPaymentError={() => setPaymentError(null)}
+      createModalOpen={createModalOpen}
+      creatingBooking={creatingBooking}
+      bookingCreateError={bookingCreateError}
+      availabilityInvalidationKey={availabilityInvalidationNonce}
+      onOpenCreateBooking={handleOpenCreateBooking}
+      onCloseCreateBooking={handleCloseCreateBooking}
+      onSubmitCreateBooking={handleCreateBooking}
+      onDismissBookingCreateError={() => setBookingCreateError(null)}
       onRefreshDashboard={handleRefreshDashboard}
       refreshingAny={refreshingAny}
+      notificationsOpen={notificationsOpen}
+      onToggleNotifications={() => setNotificationsOpen((prev) => !prev)}
+      unreadNotificationsCount={
+        unreadNotificationsState.data?.unread_count ??
+        notificationsState.data?.unread_count ??
+        0
+      }
+      notifications={notificationsState.data?.notifications ?? []}
+      notificationsUnreadOnly={notificationsUnreadOnly}
+      notificationsLoading={notificationsState.loading}
+      notificationsError={notificationsState.error}
+      busyNotificationId={busyNotificationId}
+      onToggleNotificationsUnreadOnly={setNotificationsUnreadOnly}
+      onRefreshNotifications={() => {
+        unreadNotificationsState.reload();
+        notificationsState.reload();
+      }}
+      onMarkNotificationRead={(n) => {
+        void handleMarkNotificationRead(n);
+      }}
+      onInspectNotificationBooking={(bookingId) => {
+        void handleInspectNotificationBooking(bookingId);
+      }}
+      queueBookings={queueBookingsState.data?.bookings ?? []}
+      queueTab={queueTab}
+      queueLoading={queueBookingsState.loading}
+      queueError={queueBookingsState.error}
+      onQueueTabChange={setQueueTab}
+      onRetryQueue={queueBookingsState.reload}
+      ownerFeedbackData={ownerFeedbackState.data}
+      ownerFeedbackSummary={ownerFeedbackSummaryState.data}
+      ownerFeedbackLoading={ownerFeedbackState.loading || ownerFeedbackSummaryState.loading}
+      ownerFeedbackError={ownerFeedbackState.error ?? ownerFeedbackSummaryState.error}
+      ownerFeedbackRatingFilter={ownerFeedbackRatingFilter}
+      ownerFeedbackDateFrom={ownerFeedbackDateFrom}
+      ownerFeedbackDateTo={ownerFeedbackDateTo}
+      onOwnerFeedbackRatingFilterChange={setOwnerFeedbackRatingFilter}
+      onOwnerFeedbackDateFromChange={setOwnerFeedbackDateFrom}
+      onOwnerFeedbackDateToChange={setOwnerFeedbackDateTo}
+      onOwnerFeedbackResetFilters={() => {
+        setOwnerFeedbackRatingFilter(null);
+        setOwnerFeedbackDateFrom("");
+        setOwnerFeedbackDateTo("");
+      }}
+      onRefreshOwnerFeedback={() => {
+        ownerFeedbackState.reload();
+        ownerFeedbackSummaryState.reload();
+      }}
     />
   );
 }

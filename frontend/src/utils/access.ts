@@ -1,6 +1,7 @@
 import type { AuthUser, UserRole } from "../types/api";
 
 export const STAFF_ROLES: readonly UserRole[] = ["owner", "branch_manager"];
+export const OWNER_ROLES: readonly UserRole[] = ["owner"];
 
 export type RouteAccessDecision =
   | "loading"
@@ -10,6 +11,10 @@ export type RouteAccessDecision =
 
 export function isStaffRole(user: AuthUser | null): boolean {
   return user !== null && STAFF_ROLES.includes(user.role);
+}
+
+export function isOwnerRole(user: AuthUser | null): boolean {
+  return user !== null && user.role === "owner";
 }
 
 export function evaluateRouteAccess(

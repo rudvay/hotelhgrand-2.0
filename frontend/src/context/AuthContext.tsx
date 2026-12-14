@@ -7,21 +7,23 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { clearStoredTokens, getStoredTokens, registerUnauthorizedHandler } from "../services/api";
+import { ApiError, clearStoredTokens, getStoredTokens, registerUnauthorizedHandler } from "../services/api";
 import { fetchCurrentUser, loginWithCredentials, logoutSession } from "../services/authApi";
-import type { AuthUser } from "../types/api";
+import type { AuthUser, StaffPortalRole } from "../types/api";
 import { isStaffRole } from "../utils/access";
 
-interface AuthContextValue {
+export interface AuthContextValue {
   user: AuthUser | null;
   loading: boolean;
   isStaff: boolean;
-  login: (email: string, password: string) => Promise<AuthUser>;
+  login: (email: string, password: string, expectedRole?: StaffPortalRole) => Promise<AuthUser>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
+  updateUser?: (nextUser: AuthUser) => void;
+  clearSession?: () => void;
 }
 
-const AuthContext = createContext<AuthContextValue | undefined>(undefined);
+export const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
@@ -81,17 +83,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const login = useCallback(async (email: string, password: string): Promise<AuthUser> => {
-    const response = await loginWithCredentials(email, password);
-    try {
-      const profile = await fetchCurrentUser();
-      setUser(profile);
-      return profile;
-    } catch {
-      setUser(response.user);
-      return response.user;
-    }
-  }, []);
+  const login = useCallback(
+    async (
+      email: string,
+      password: string,
+      expectedRole?: StaffPortalRole
+    ): Promise<AuthUser> => {
+      const response = await loginWithCredentials(email, password, expectedRole);
+      let resolvedUser = response.user;
+      try {
+        resolvedUser = await fetchCurrentUser();
+      } catch {
+        resolvedUser = response.user;
+      }
+
+      if (
+        expectedRole &&
+        (resolvedUser.role !== expectedRole ||
+          (expectedRole === "branch_manager" && resolvedUser.branch_id === null))
+      ) {
+        clearStoredTokens();
+        setUser(null);
+        throw new ApiError(
+          403,
+          "forbidden_role",
+          "You do not have permission to sign in through this portal."
+        );
+      }
+
+      setUser(resolvedUser);
+      return resolvedUser;
+    },
+    []
+  );
 
   const logout = useCallback(async () => {
     try {
@@ -101,6 +125,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       setUser(null);
     }
+  }, []);
+
+  const updateUser = useCallback((nextUser: AuthUser) => {
+    setUser(nextUser);
+  }, []);
+
+  const clearSession = useCallback(() => {
+    clearStoredTokens();
+    setUser(null);
   }, []);
 
   const isStaff = isStaffRole(user);
@@ -113,8 +146,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       login,
       logout,
       refreshProfile,
+      updateUser,
+      clearSession,
     }),
-    [user, loading, isStaff, login, logout, refreshProfile]
+    [user, loading, isStaff, login, logout, refreshProfile, updateUser, clearSession]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

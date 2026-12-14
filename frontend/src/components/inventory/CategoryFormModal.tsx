@@ -1,8 +1,8 @@
 import { X } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { createStaffCategory, updateStaffCategory } from "../../services/inventoryApi";
-import type { PublicBranch, RoomCategory, RoomCategoryPayload } from "../../types/api";
-import { MAX_CURRENCY_AMOUNT } from "../../utils/roomForm";
+import type { PublicBranch, RoomCategory } from "../../types/api";
+import { validateAndBuildCategoryPayload } from "../../utils/roomForm";
 import { Button } from "../common/Button";
 
 interface CategoryFormModalProps {
@@ -47,8 +47,12 @@ export function CategoryFormModal({
       setBranchId(String(category.branch_id));
       setName(category.name);
       setDescription(category.description ?? "");
-      setBaseHourlyRate(String(category.base_hourly_rate));
-      setBaseFullDayRate(String(category.base_full_day_rate));
+      setBaseHourlyRate(
+        category.base_hourly_rate !== null ? String(category.base_hourly_rate) : ""
+      );
+      setBaseFullDayRate(
+        category.base_full_day_rate !== null ? String(category.base_full_day_rate) : ""
+      );
       setMinBookingHours(String(category.min_booking_hours));
       setMaxOccupancy(String(category.max_occupancy));
       setIsActive(category.is_active);
@@ -84,60 +88,21 @@ export function CategoryFormModal({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const cleanedName = name.trim();
-    if (!cleanedName) {
-      setError("Category name is required.");
+    const validation = validateAndBuildCategoryPayload({
+      isEdit,
+      isOwner,
+      branchId,
+      name,
+      description,
+      baseHourlyRate,
+      baseFullDayRate,
+      minBookingHours,
+      maxOccupancy,
+      isActive,
+    });
+    if (!validation.ok) {
+      setError(validation.error);
       return;
-    }
-    const hourlyTrimmed = baseHourlyRate.trim();
-    const fullDayTrimmed = baseFullDayRate.trim();
-    if (!hourlyTrimmed || !/^\d+(\.\d{1,2})?$/.test(hourlyTrimmed)) {
-      setError("Base hourly rate must be a non-negative amount with up to 2 decimal places.");
-      return;
-    }
-    if (!fullDayTrimmed || !/^\d+(\.\d{1,2})?$/.test(fullDayTrimmed)) {
-      setError("Base full-day rate must be a non-negative amount with up to 2 decimal places.");
-      return;
-    }
-    const hourly = Number(hourlyTrimmed);
-    const fullDay = Number(fullDayTrimmed);
-    const minHours = Number(minBookingHours);
-    const maxOcc = Number(maxOccupancy);
-
-    if (!Number.isFinite(hourly) || hourly < 0 || hourly > MAX_CURRENCY_AMOUNT) {
-      setError(`Base hourly rate must be between 0 and ${MAX_CURRENCY_AMOUNT}.`);
-      return;
-    }
-    if (!Number.isFinite(fullDay) || fullDay < 0 || fullDay > MAX_CURRENCY_AMOUNT) {
-      setError(`Base full-day rate must be between 0 and ${MAX_CURRENCY_AMOUNT}.`);
-      return;
-    }
-    if (!Number.isInteger(minHours) || minHours < 1) {
-      setError("Minimum booking hours must be a whole number of at least 1.");
-      return;
-    }
-    if (!Number.isInteger(maxOcc) || maxOcc < 1) {
-      setError("Maximum occupancy must be a whole number of at least 1.");
-      return;
-    }
-
-    const payload: RoomCategoryPayload = {
-      name: cleanedName,
-      description: description.trim() ? description.trim() : null,
-      base_hourly_rate: Number(hourly.toFixed(2)),
-      base_full_day_rate: Number(fullDay.toFixed(2)),
-      min_booking_hours: minHours,
-      max_occupancy: maxOcc,
-      is_active: isActive,
-    };
-
-    if (!isEdit && isOwner) {
-      const parsedBranch = Number(branchId);
-      if (!Number.isInteger(parsedBranch) || parsedBranch < 1) {
-        setError("Please select a branch.");
-        return;
-      }
-      payload.branch_id = parsedBranch;
     }
 
     setSubmitting(true);
@@ -145,8 +110,8 @@ export function CategoryFormModal({
     try {
       const saved =
         isEdit && category
-          ? await updateStaffCategory(category.id, payload)
-          : await createStaffCategory(payload);
+          ? await updateStaffCategory(category.id, validation.payload)
+          : await createStaffCategory(validation.payload);
       onSaved(saved);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save room category.");
@@ -263,7 +228,7 @@ export function CategoryFormModal({
           <div className="form-grid-2">
             <div className="field-group">
               <label htmlFor="cat-hourly" className="field-label">
-                Base Hourly Rate (INR)
+                Base Hourly Rate (INR, optional)
               </label>
               <input
                 id="cat-hourly"
@@ -271,15 +236,15 @@ export function CategoryFormModal({
                 min={0}
                 step="0.01"
                 className="input"
+                placeholder="Not set (leave blank)"
                 value={baseHourlyRate}
                 onChange={(e) => setBaseHourlyRate(e.target.value)}
-                required
               />
             </div>
 
             <div className="field-group">
               <label htmlFor="cat-fullday" className="field-label">
-                Base Full-Day Rate (INR)
+                Base Full-Day Rate (INR, optional)
               </label>
               <input
                 id="cat-fullday"
@@ -287,9 +252,9 @@ export function CategoryFormModal({
                 min={0}
                 step="0.01"
                 className="input"
+                placeholder="Not set (leave blank)"
                 value={baseFullDayRate}
                 onChange={(e) => setBaseFullDayRate(e.target.value)}
-                required
               />
             </div>
 

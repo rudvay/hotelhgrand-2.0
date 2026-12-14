@@ -3,6 +3,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
@@ -884,6 +885,124 @@ class TestRoomsAPI(unittest.TestCase):
         self.assertEqual(clr_notes.status_code, 200)
         self.assertEqual(clr_notes.get_json()["room"]["status"], "available")
         self.assertIsNone(clr_notes.get_json()["room"]["notes"])
+
+    def test_unpriced_category_and_room_serialize_safely_in_rooms_and_availability(self):
+        unpriced_cat = RoomCategory(
+            branch_id=self.branch_hyd.id,
+            name="Unpriced Standard",
+            base_hourly_rate=None,
+            base_full_day_rate=None,
+            max_occupancy=2,
+            min_booking_hours=1,
+            is_active=True,
+        )
+        db.session.add(unpriced_cat)
+        db.session.flush()
+
+        unpriced_room = Room(
+            branch_id=self.branch_hyd.id,
+            category_id=unpriced_cat.id,
+            room_number="140",
+            floor=4,
+            status="available",
+            is_active=True,
+            is_ac=False,
+        )
+        db.session.add(unpriced_room)
+        db.session.commit()
+
+        # Staff GET /api/rooms & GET /api/rooms/<id> return JSON null safely
+        get_resp = self.client.get(
+            f"/api/rooms/{unpriced_room.id}",
+            headers=self._auth(self.hyd_token),
+        )
+        self.assertEqual(get_resp.status_code, 200)
+        room_json = get_resp.get_json()["room"]
+        self.assertIsNone(room_json["hourly_rate"])
+        self.assertIsNone(room_json["full_day_rate"])
+        self.assertIsNone(room_json["effective_hourly_rate"])
+        self.assertIsNone(room_json["effective_full_day_rate"])
+        self.assertIsNone(room_json["category"]["base_hourly_rate"])
+        self.assertIsNone(room_json["category"]["base_full_day_rate"])
+
+        list_resp = self.client.get(
+            f"/api/rooms?category_id={unpriced_cat.id}",
+            headers=self._auth(self.hyd_token),
+        )
+        self.assertEqual(list_resp.status_code, 200)
+        self.assertEqual(len(list_resp.get_json()["rooms"]), 1)
+
+        # Staff availability succeeds without estimate fields rather than crashing
+        t_in = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
+        avail_resp = self.client.get(
+            f"/api/rooms/availability?branch_id={self.branch_hyd.id}&booking_type=hourly"
+            f"&room_id={unpriced_room.id}&check_in_at={t_in.isoformat().replace('+', '%2B')}"
+            f"&check_out_at={(t_in + timedelta(hours=2)).isoformat().replace('+', '%2B')}",
+            headers=self._auth(self.hyd_token),
+        )
+        self.assertEqual(avail_resp.status_code, 200)
+        avail_rooms = avail_resp.get_json()["available_rooms"]
+        self.assertEqual(len(avail_rooms), 1)
+        self.assertIsNone(avail_rooms[0]["effective_hourly_rate"])
+        self.assertIsNone(avail_rooms[0]["category"]["base_hourly_rate"])
+        self.assertNotIn("estimated_total", avail_rooms[0])
+        self.assertNotIn("unit_rate", avail_rooms[0])
+
+    def test_room_mutations_and_delete_reset_snapshot_and_avoid_booking_range_for_update(self):
+        from app.services import availability as avail_svc
+
+        cat = RoomCategory(
+            branch_id=self.branch_hyd.id,
+            name="Snapshot Cat",
+            base_hourly_rate=Decimal("500.00"),
+            base_full_day_rate=Decimal("3000.00"),
+            max_occupancy=2,
+            min_booking_hours=1,
+            is_active=True,
+        )
+        db.session.add(cat)
+        db.session.flush()
+        room = Room(
+            branch_id=self.branch_hyd.id,
+            category_id=cat.id,
+            room_number="199",
+            floor=1,
+            status="available",
+            is_active=True,
+        )
+        db.session.add(room)
+        db.session.commit()
+        room_id = room.id
+
+        in_tx_at_lock = []
+        orig_lock_room = avail_svc.lock_room_for_update
+
+        def _spy_lock_room(rid):
+            in_tx_at_lock.append(db.session().in_transaction())
+            return orig_lock_room(rid)
+
+        with patch("app.routes.rooms.lock_room_for_update", side_effect=_spy_lock_room):
+            upd_resp = self.client.put(
+                f"/api/rooms/{room_id}",
+                headers=self._auth(self.hyd_token),
+                json={"notes": "Clean check"},
+            )
+            self.assertEqual(upd_resp.status_code, 200)
+
+            patch_resp = self.client.patch(
+                f"/api/rooms/{room_id}/status",
+                headers=self._auth(self.hyd_token),
+                json={"status": "maintenance"},
+            )
+            self.assertEqual(patch_resp.status_code, 200)
+
+            del_resp = self.client.delete(
+                f"/api/rooms/{room_id}",
+                headers=self._auth(self.hyd_token),
+            )
+            self.assertEqual(del_resp.status_code, 200)
+
+        self.assertEqual(in_tx_at_lock, [False, False, False])
 
 
 if __name__ == "__main__":

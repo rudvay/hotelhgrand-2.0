@@ -1,4 +1,4 @@
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 
@@ -12,16 +12,19 @@ from app.auth.validators import (
 from app.extensions import db
 from app.models import User
 from app.routes.helpers import (
+    build_user_phone_search_clauses,
     escape_like_pattern,
     get_json_body,
     json_error,
     paginate_select,
     parse_pagination_params,
 )
+from app.services.booking_service import find_users_matching_canonical_phone
 
 customers_bp = Blueprint("customers", __name__, url_prefix="/api/customers")
 
 MAX_CUSTOMER_SEARCH_LENGTH = 120
+MIN_CUSTOMER_SEARCH_LENGTH = 2
 
 
 def serialize_customer(user: User) -> dict:
@@ -57,21 +60,38 @@ def list_customers():
     if page_err is not None:
         return page_err
 
+    if len(search_term) < MIN_CUSTOMER_SEARCH_LENGTH:
+        return (
+            jsonify(
+                {
+                    "customers": [],
+                    "pagination": {
+                        "page": page,
+                        "limit": limit,
+                        "total": 0,
+                        "total_pages": 0,
+                        "has_next": False,
+                        "has_prev": False,
+                    },
+                }
+            ),
+            200,
+        )
+
     stmt = (
         db.select(User)
         .where(User.role == "customer", User.is_active.is_(True))
         .order_by(User.full_name.asc(), User.id.asc())
     )
 
-    if search_term:
-        pattern = f"%{escape_like_pattern(search_term)}%"
-        stmt = stmt.where(
-            or_(
-                User.full_name.ilike(pattern, escape="\\"),
-                User.email.ilike(pattern, escape="\\"),
-                User.phone.ilike(pattern, escape="\\"),
-            )
+    pattern = f"%{escape_like_pattern(search_term)}%"
+    stmt = stmt.where(
+        or_(
+            User.full_name.ilike(pattern, escape="\\"),
+            User.email.ilike(pattern, escape="\\"),
+            *build_user_phone_search_clauses(User, search_term, pattern),
         )
+    )
 
     customers, pagination = paginate_select(stmt, page, limit)
     return (
@@ -114,14 +134,19 @@ def create_walk_in_customer():
     if email_err:
         return json_error("validation_error", email_err, 400)
 
-    phone, phone_err = validate_phone(payload.get("phone"), required=True)
+    phone, phone_err = validate_phone(
+        payload.get("phone"),
+        phone_country=payload.get("phone_country"),
+        required=True,
+    )
     if phone_err:
         return json_error("validation_error", phone_err, 400)
 
-    password = payload.get("password")
-    password_err = validate_password(password)
-    if password_err:
-        return json_error("validation_error", password_err, 400)
+    raw_password = payload.get("password")
+    if raw_password is not None:
+        password_err = validate_password(raw_password)
+        if password_err:
+            return json_error("validation_error", password_err, 400)
 
     existing_email = db.session.execute(
         db.select(User.id).where(User.email == email)
@@ -133,10 +158,7 @@ def create_walk_in_customer():
             409,
         )
 
-    existing_phone = db.session.execute(
-        db.select(User.id).where(User.phone == phone)
-    ).scalar_one_or_none()
-    if existing_phone is not None:
+    if find_users_matching_canonical_phone(phone):
         return json_error(
             "duplicate_phone",
             "An account with this phone number already exists.",
@@ -147,18 +169,23 @@ def create_walk_in_customer():
         full_name=full_name,
         email=email,
         phone=phone,
+        phone_e164=phone,
         role="customer",
         branch_id=None,
         is_active=True,
     )
-    customer.set_password(password)
+    if raw_password is not None:
+        customer.set_password(raw_password)
+    else:
+        customer.password_hash = None
 
     try:
         db.session.add(customer)
         db.session.commit()
-    except ValueError as exc:
+    except ValueError:
         db.session.rollback()
-        return json_error("validation_error", str(exc), 400)
+        current_app.logger.warning("Validation error creating customer")
+        return json_error("validation_error", "Provided customer details are invalid.", 400)
     except IntegrityError:
         db.session.rollback()
         return json_error(

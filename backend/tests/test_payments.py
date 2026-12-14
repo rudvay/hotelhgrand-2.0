@@ -990,6 +990,7 @@ class TestPaymentsAPI(unittest.TestCase):
                 "cash": 1,
                 "bank_transfer": 1,
                 "wallet": 0,
+                "netbanking": 0,
             },
         )
 

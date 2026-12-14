@@ -1,7 +1,7 @@
 import { Check, Clock, Edit3, Layers, MapPin, Snowflake, Users, Wind, X } from "lucide-react";
 import { useEffect } from "react";
 import type { StaffRoom } from "../../types/api";
-import { formatInr } from "../../utils/format";
+import { formatOptionalInr } from "../../utils/format";
 import { formatRuleSourceLabel } from "../../utils/roomForm";
 import { Button } from "../common/Button";
 
@@ -60,8 +60,8 @@ export function RoomDetailModal({ room, onClose, onEdit }: RoomDetailModalProps)
   }
 
   const categoryName = room.category?.name;
-  const hourly = room.effective_hourly_rate ?? room.category?.base_hourly_rate ?? 0;
-  const fullDay = room.effective_full_day_rate ?? room.category?.base_full_day_rate ?? 0;
+  const hourly = room.effective_hourly_rate ?? room.category?.base_hourly_rate ?? null;
+  const fullDay = room.effective_full_day_rate ?? room.category?.base_full_day_rate ?? null;
   const minHours = room.effective_min_booking_hours ?? room.category?.min_booking_hours ?? 1;
   const maxOcc = room.effective_max_occupancy ?? room.category?.max_occupancy ?? 1;
 
@@ -141,17 +141,27 @@ export function RoomDetailModal({ room, onClose, onEdit }: RoomDetailModalProps)
             <div className="pricing-tile">
               <div className="override-card-top">
                 <span className="field-label">Hourly Rate</span>
-                <span className={`badge ${room.hourly_rate !== null ? "badge-gold" : "badge-navy"}`}>
-                  {room.hourly_rate !== null ? "Custom" : "Inherited"}
+                <span
+                  className={`badge ${
+                    room.hourly_rate !== null
+                      ? "badge-gold"
+                      : hourly !== null
+                        ? "badge-navy"
+                        : "badge-neutral"
+                  }`}
+                >
+                  {room.hourly_rate !== null ? "Custom" : hourly !== null ? "Inherited" : "Not set"}
                 </span>
               </div>
-              <div className="price-figure">{formatInr(hourly)}</div>
+              <div className="price-figure">{formatOptionalInr(hourly, "Price not configured")}</div>
               <div className="rate-subtext">
-                {formatRuleSourceLabel(room.hourly_rate, categoryName, "Custom room rate")}
+                {hourly === null
+                  ? "No hourly rate configured"
+                  : formatRuleSourceLabel(room.hourly_rate, categoryName, "Custom room rate")}
               </div>
               {room.hourly_rate !== null && room.category ? (
                 <div className="field-hint" style={{ marginTop: "4px" }}>
-                  Category default: {formatInr(room.category.base_hourly_rate)}
+                  Category default: {formatOptionalInr(room.category.base_hourly_rate, "Not set")}
                 </div>
               ) : null}
             </div>
@@ -160,18 +170,31 @@ export function RoomDetailModal({ room, onClose, onEdit }: RoomDetailModalProps)
               <div className="override-card-top">
                 <span className="field-label">Full-Day Rate</span>
                 <span
-                  className={`badge ${room.full_day_rate !== null ? "badge-gold" : "badge-navy"}`}
+                  className={`badge ${
+                    room.full_day_rate !== null
+                      ? "badge-gold"
+                      : fullDay !== null
+                        ? "badge-navy"
+                        : "badge-neutral"
+                  }`}
                 >
-                  {room.full_day_rate !== null ? "Custom" : "Inherited"}
+                  {room.full_day_rate !== null
+                    ? "Custom"
+                    : fullDay !== null
+                      ? "Inherited"
+                      : "Not set"}
                 </span>
               </div>
-              <div className="price-figure">{formatInr(fullDay)}</div>
+              <div className="price-figure">{formatOptionalInr(fullDay, "Price not configured")}</div>
               <div className="rate-subtext">
-                {formatRuleSourceLabel(room.full_day_rate, categoryName, "Custom room rate")}
+                {fullDay === null
+                  ? "No full-day rate configured"
+                  : formatRuleSourceLabel(room.full_day_rate, categoryName, "Custom room rate")}
               </div>
               {room.full_day_rate !== null && room.category ? (
                 <div className="field-hint" style={{ marginTop: "4px" }}>
-                  Category default: {formatInr(room.category.base_full_day_rate)}
+                  Category default:{" "}
+                  {formatOptionalInr(room.category.base_full_day_rate, "Not set")}
                 </div>
               ) : null}
             </div>

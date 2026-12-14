@@ -1,6 +1,7 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from flask_jwt_extended import decode_token
 from sqlalchemy import event
@@ -81,11 +82,11 @@ class TestAuthAndProvisioning(unittest.TestCase):
         db.session.commit()
         return user
 
-    def _login(self, email: str, password: str):
-        return self.client.post(
-            "/api/auth/login",
-            json={"email": email, "password": password},
-        )
+    def _login(self, email: str, password: str, expected_role: str | None = None):
+        body = {"email": email, "password": password}
+        if expected_role is not None:
+            body["expected_role"] = expected_role
+        return self.client.post("/api/auth/login", json=body)
 
     def test_public_registration_creates_customer_with_hashed_password(self):
         resp = self.client.post(
@@ -247,6 +248,30 @@ class TestAuthAndProvisioning(unittest.TestCase):
         self.assertIsNotNone(inactive.id)
         inactive_resp = self._login("inactive@example.com", "CustomerPassword1")
         self.assertEqual(inactive_resp.status_code, 403)
+
+    def test_passwordless_customer_login_fails_safely_without_verifying_null_hash(self):
+        walk_in_customer = User(
+            full_name="Walk In Guest",
+            email="walkin.guest@example.com",
+            phone="+91-9777711111",
+            role="customer",
+            branch_id=None,
+            password_hash=None,
+            is_active=True,
+        )
+        db.session.add(walk_in_customer)
+        db.session.commit()
+
+        with mock.patch("app.models.user.check_password_hash") as mock_verify:
+            resp = self._login("walkin.guest@example.com", "SomeGuess123!")
+
+        mock_verify.assert_not_called()
+        self.assertEqual(resp.status_code, 401)
+        body = resp.get_json()
+        self.assertEqual(body["error"], "invalid_credentials")
+        self.assertEqual(body["message"], "Invalid email or password.")
+        self.assertNotIn("access_token", body)
+        self.assertNotIn("refresh_token", body)
 
     def test_refresh_token_rotation_and_reuse_prevention(self):
         self._create_user(
@@ -434,6 +459,340 @@ class TestAuthAndProvisioning(unittest.TestCase):
         self.assertEqual(created_user["role"], "branch_manager")
         self.assertEqual(created_user["branch_id"], self.branch_hyd.id)
         self.assertNotIn("password_hash", created_user)
+
+    def test_portal_login_enforces_expected_role_and_branch_assignment(self):
+        owner = self._create_user(
+            email="portal.owner@hotelhgrand.in",
+            role="owner",
+            password="OwnerPassword!123",
+        )
+        manager = self._create_user(
+            email="portal.mgr@hotelhgrand.in",
+            role="branch_manager",
+            password="ManagerPassword!123",
+            branch_id=self.branch_hyd.id,
+            phone="+91-40-40009901",
+        )
+        customer = self._create_user(
+            email="portal.cust@example.com",
+            role="customer",
+            password="CustomerPassword!123",
+            phone="+91-9888811122",
+        )
+        inactive_owner = self._create_user(
+            email="inactive.owner@hotelhgrand.in",
+            role="owner",
+            password="OwnerPassword!123",
+            is_active=False,
+        )
+
+        # Invalid expected_role values rejected cleanly with 400
+        for bad_role in ("customer", "admin", "", 123):
+            resp = self.client.post(
+                "/api/auth/login",
+                json={
+                    "email": owner.email,
+                    "password": "OwnerPassword!123",
+                    "expected_role": bad_role,
+                },
+            )
+            self.assertEqual(resp.status_code, 400)
+            self.assertEqual(resp.get_json()["error"], "validation_error")
+
+        # Unknown account / wrong password returns uniform 401 regardless of expected_role
+        # (never exposes whether another role's account exists)
+        unknown_owner_probe = self._login("nobody@hotelhgrand.in", "OwnerPassword!123", "owner")
+        wrong_pw_mgr_probe = self._login(manager.email, "WrongPassword!999", "owner")
+        self.assertEqual(unknown_owner_probe.status_code, 401)
+        self.assertEqual(wrong_pw_mgr_probe.status_code, 401)
+        self.assertEqual(unknown_owner_probe.get_json(), wrong_pw_mgr_probe.get_json())
+
+        # Inactive owner still receives 403 account_inactive (before tokens)
+        inactive_resp = self._login(inactive_owner.email, "OwnerPassword!123", "owner")
+        self.assertEqual(inactive_resp.status_code, 403)
+        self.assertEqual(inactive_resp.get_json()["error"], "account_inactive")
+        self.assertNotIn("access_token", inactive_resp.get_json())
+
+        # Owner logs in through owner portal
+        owner_ok = self._login(owner.email, "OwnerPassword!123", "owner")
+        self.assertEqual(owner_ok.status_code, 200)
+        owner_body = owner_ok.get_json()
+        self.assertEqual(owner_body["user"]["role"], "owner")
+        self.assertIn("access_token", owner_body)
+        self.assertIn("refresh_token", owner_body)
+
+        # Manager logs in through manager portal
+        mgr_ok = self._login(manager.email, "ManagerPassword!123", "branch_manager")
+        self.assertEqual(mgr_ok.status_code, 200)
+        mgr_body = mgr_ok.get_json()
+        self.assertEqual(mgr_body["user"]["role"], "branch_manager")
+        self.assertEqual(mgr_body["user"]["branch_id"], self.branch_hyd.id)
+        self.assertIn("access_token", mgr_body)
+        self.assertIn("refresh_token", mgr_body)
+
+        # Wrong-role portal combinations return 403 and NEVER mint tokens
+        mismatch_cases = [
+            (customer.email, "CustomerPassword!123", "owner"),
+            (customer.email, "CustomerPassword!123", "branch_manager"),
+            (owner.email, "OwnerPassword!123", "branch_manager"),
+            (manager.email, "ManagerPassword!123", "owner"),
+        ]
+        for email, pw, portal_role in mismatch_cases:
+            resp = self._login(email, pw, portal_role)
+            self.assertEqual(resp.status_code, 403, f"Expected 403 for {email} -> {portal_role}")
+            body = resp.get_json()
+            self.assertEqual(body["error"], "forbidden_role")
+            self.assertNotIn("access_token", body)
+            self.assertNotIn("refresh_token", body)
+
+        # Branch manager without branch assignment is rejected with 403 and no tokens issued
+        unassigned_mgr = User(
+            full_name="Unassigned Manager",
+            email="unassigned.mgr@hotelhgrand.in",
+            role="branch_manager",
+            branch_id=None,
+            is_active=True,
+        )
+        unassigned_mgr.set_password("ManagerPassword!123")
+        original_execute = db.session.execute
+
+        def execute_with_unassigned(stmt, *args, **kwargs):
+            compiled = str(stmt)
+            if "FROM users" in compiled:
+                return mock.Mock(scalar_one_or_none=lambda: unassigned_mgr)
+            return original_execute(stmt, *args, **kwargs)
+
+        with mock.patch.object(db.session, "execute", side_effect=execute_with_unassigned):
+            for expected_role in ("branch_manager", None):
+                unassigned_resp = self._login(
+                    "unassigned.mgr@hotelhgrand.in",
+                    "ManagerPassword!123",
+                    expected_role,
+                )
+                self.assertEqual(unassigned_resp.status_code, 403)
+                unassigned_body = unassigned_resp.get_json()
+                self.assertEqual(unassigned_body["error"], "forbidden")
+                self.assertNotIn("access_token", unassigned_body)
+                self.assertNotIn("refresh_token", unassigned_body)
+
+    def test_optional_nullable_phone_on_staff_provisioning_and_cli_country_option(self):
+        owner = self._create_user(
+            email="optphone.owner@hotelhgrand.in",
+            role="owner",
+            password="OwnerPassword!123",
+        )
+        owner_tok = self._login(owner.email, "OwnerPassword!123", "owner").get_json()["access_token"]
+
+        # Two branch managers created with NULL/omitted phone both succeed cleanly under uq_users_phone_e164
+        for idx in (1, 2):
+            m_resp = self.client.post(
+                "/api/auth/branch-managers",
+                headers={"Authorization": f"Bearer {owner_tok}"},
+                json={
+                    "full_name": f"No Phone Mgr {idx}",
+                    "email": f"nophone.mgr{idx}@hotelhgrand.in",
+                    "password": "ManagerPassword!123",
+                    "branch_id": self.branch_hyd.id,
+                },
+            )
+            self.assertEqual(m_resp.status_code, 201)
+            self.assertIsNone(m_resp.get_json()["user"]["phone"])
+
+        # CLI accepts explicit --phone-country for unprefixed phone numbers
+        runner = self.app.test_cli_runner()
+        cli_res = runner.invoke(
+            args=[
+                "create-branch-manager",
+                "--full-name",
+                "CLI Country Mgr",
+                "--email",
+                "cli.country.mgr@hotelhgrand.in",
+                "--branch-code",
+                self.branch_hyd.code,
+                "--phone",
+                "9876543219",
+                "--phone-country",
+                "IN",
+            ],
+            input="StrongPassword!123\nStrongPassword!123\n",
+        )
+        self.assertEqual(cli_res.exit_code, 0, cli_res.output)
+        cli_mgr = db.session.execute(
+            db.select(User).where(User.email == "cli.country.mgr@hotelhgrand.in")
+        ).scalar_one()
+        self.assertEqual(cli_mgr.phone, "+919876543219")
+        self.assertEqual(cli_mgr.phone_e164, "+919876543219")
+
+    def test_formatted_091_ambiguity_detection_and_valid_international_phones(self):
+        from app.auth.validators import (
+            AMBIGUOUS_091_PHONE_ERROR,
+            parse_legacy_phone_strict,
+            validate_phone,
+        )
+
+        ambiguous_091_inputs = (
+            "0919876543210",
+            "091 98765 43210",
+            "091-98765-43210",
+            "091 (98765) 43210",
+        )
+        for raw_phone in ambiguous_091_inputs:
+            for country in ("IN", None):
+                val, err = validate_phone(raw_phone, phone_country=country)
+                self.assertIsNone(val)
+                self.assertEqual(err, AMBIGUOUS_091_PHONE_ERROR)
+
+            legacy_val, legacy_reason = parse_legacy_phone_strict(raw_phone, default_region=None)
+            self.assertIsNone(legacy_val)
+            self.assertEqual(legacy_reason, "ambiguous_091")
+
+            reg_resp = self.client.post(
+                "/api/auth/register",
+                json={
+                    "full_name": "Ambiguous Guest",
+                    "email": "ambig@example.com",
+                    "phone": raw_phone,
+                    "phone_country": "IN",
+                    "password": "StrongPassword!123",
+                },
+            )
+            self.assertEqual(reg_resp.status_code, 400)
+            self.assertEqual(reg_resp.get_json()["error"], "validation_error")
+            self.assertEqual(reg_resp.get_json()["message"], AMBIGUOUS_091_PHONE_ERROR)
+
+        # Valid formatted international & explicit +91 numbers remain accepted
+        self.assertEqual(validate_phone("+91 (98765) 43210"), ("+919876543210", None))
+        self.assertEqual(validate_phone("415-555-0100", phone_country="US"), ("+14155550100", None))
+        self.assertEqual(validate_phone("020 7946 0958", phone_country="GB"), ("+442079460958", None))
+
+    def test_cli_provisioning_detects_canonical_and_formatted_legacy_phone_duplicates(self):
+        # 1) Legacy formatted '+91 ...' record with phone_e164=None blocks canonical CLI create-owner & create-branch-manager
+        legacy_customer = User(
+            full_name="Legacy Formatted Customer",
+            email="legacy.fmt@example.com",
+            phone="+91 98765 43211",
+            phone_e164=None,
+            role="customer",
+            branch_id=None,
+            is_active=True,
+        )
+        db.session.add(legacy_customer)
+        # Canonical customer with phone_e164 populated
+        canonical_customer = User(
+            full_name="Canonical Customer",
+            email="canon.cust@example.com",
+            phone="+919876543212",
+            phone_e164="+919876543212",
+            role="customer",
+            branch_id=None,
+            is_active=True,
+        )
+        db.session.add(canonical_customer)
+        # Unprefixed historical record with phone_e164=None (must NOT trigger implicit IN match)
+        unprefixed_legacy = User(
+            full_name="Unprefixed Legacy",
+            email="unprefixed.legacy@example.com",
+            phone="9876543213",
+            phone_e164=None,
+            role="customer",
+            branch_id=None,
+            is_active=True,
+        )
+        db.session.add(unprefixed_legacy)
+        db.session.commit()
+
+        runner = self.app.test_cli_runner()
+
+        # create-owner blocked on formatted legacy duplicate (+91 98765 43211) via local+country or +91
+        dup_owner = runner.invoke(
+            args=[
+                "create-owner",
+                "--full-name",
+                "CLI Owner",
+                "--email",
+                "cli.dup.owner@hotelhgrand.in",
+                "--phone",
+                "9876543211",
+                "--phone-country",
+                "IN",
+            ],
+            input="StrongPassword!123\nStrongPassword!123\n",
+        )
+        self.assertNotEqual(dup_owner.exit_code, 0)
+        self.assertIn("phone number already exists", dup_owner.output)
+
+        # create-branch-manager blocked on canonical phone_e164 duplicate & formatted legacy duplicate
+        dup_mgr_canon = runner.invoke(
+            args=[
+                "create-branch-manager",
+                "--full-name",
+                "CLI Dup Mgr 1",
+                "--email",
+                "cli.dup.mgr1@hotelhgrand.in",
+                "--branch-code",
+                self.branch_hyd.code,
+                "--phone",
+                "+91 98765 43212",
+            ],
+            input="StrongPassword!123\nStrongPassword!123\n",
+        )
+        self.assertNotEqual(dup_mgr_canon.exit_code, 0)
+        self.assertIn("phone number already exists", dup_mgr_canon.output)
+
+        dup_mgr_legacy = runner.invoke(
+            args=[
+                "create-branch-manager",
+                "--full-name",
+                "CLI Dup Mgr 2",
+                "--email",
+                "cli.dup.mgr2@hotelhgrand.in",
+                "--branch-code",
+                self.branch_hyd.code,
+                "--phone",
+                "+919876543211",
+            ],
+            input="StrongPassword!123\nStrongPassword!123\n",
+        )
+        self.assertNotEqual(dup_mgr_legacy.exit_code, 0)
+        self.assertIn("phone number already exists", dup_mgr_legacy.output)
+
+        # Unprefixed historical record is NOT implicitly assumed Indian; creating +919876543213 succeeds without merging
+        ok_mgr = runner.invoke(
+            args=[
+                "create-branch-manager",
+                "--full-name",
+                "CLI Non-Implicit Mgr",
+                "--email",
+                "cli.ok.mgr@hotelhgrand.in",
+                "--branch-code",
+                self.branch_hyd.code,
+                "--phone",
+                "+919876543213",
+            ],
+            input="StrongPassword!123\nStrongPassword!123\n",
+        )
+        self.assertEqual(ok_mgr.exit_code, 0, ok_mgr.output)
+        db.session.refresh(unprefixed_legacy)
+        self.assertEqual(unprefixed_legacy.phone, "9876543213")
+        self.assertIsNone(unprefixed_legacy.phone_e164)
+
+        # Optional omitted phone continues working for CLI create-owner
+        opt_owner = runner.invoke(
+            args=[
+                "create-owner",
+                "--full-name",
+                "CLI No Phone Owner",
+                "--email",
+                "cli.nophone.owner@hotelhgrand.in",
+            ],
+            input="StrongPassword!123\nStrongPassword!123\n",
+        )
+        self.assertEqual(opt_owner.exit_code, 0, opt_owner.output)
+        stored_owner = db.session.execute(
+            db.select(User).where(User.email == "cli.nophone.owner@hotelhgrand.in")
+        ).scalar_one()
+        self.assertIsNone(stored_owner.phone)
+        self.assertIsNone(stored_owner.phone_e164)
 
 
 if __name__ == "__main__":

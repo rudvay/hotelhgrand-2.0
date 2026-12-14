@@ -1,6 +1,7 @@
 import { ArrowRight, Clock, Layers, MapPin, Snowflake, Users, Wind } from "lucide-react";
 import { useLocation } from "react-router-dom";
 import type { PublicRoom } from "../../types/api";
+import { getConfiguredRateForBookingType } from "../../utils/availability";
 import { formatInr } from "../../utils/format";
 import { ButtonLink } from "./Button";
 import { Card, CardBody } from "./Card";
@@ -11,8 +12,8 @@ export function RoomCard({ room }: { room: PublicRoom }) {
   const branch = room.branch;
   const backTo = `${location.pathname}${location.search}`;
 
-  const effectiveHourly = room.effective_hourly_rate ?? category?.base_hourly_rate ?? null;
-  const effectiveFullDay = room.effective_full_day_rate ?? category?.base_full_day_rate ?? null;
+  const effectiveHourly = getConfiguredRateForBookingType(room, "hourly");
+  const effectiveFullDay = getConfiguredRateForBookingType(room, "full_day");
   const effectiveMaxOccupancy = room.effective_max_occupancy ?? category?.max_occupancy ?? null;
   const effectiveMinHours = room.effective_min_booking_hours ?? category?.min_booking_hours ?? null;
   const amenities = room.amenities ?? [];
@@ -93,22 +94,39 @@ export function RoomCard({ room }: { room: PublicRoom }) {
           </div>
         ) : null}
 
-        {effectiveHourly !== null && effectiveFullDay !== null ? (
+        {effectiveHourly === null && effectiveFullDay === null ? (
+          <div className="pricing-tile">
+            <div className="field-label">Rates</div>
+            <div className="rate-subtext">Price not configured</div>
+          </div>
+        ) : (
           <div className="pricing-grid">
             <div className="pricing-tile">
               <div className="field-label">Hourly rate</div>
               <div className="room-rate-value">
-                {formatInr(effectiveHourly)} <span className="room-rate-unit">/ hr</span>
+                {effectiveHourly !== null ? (
+                  <>
+                    {formatInr(effectiveHourly)} <span className="room-rate-unit">/ hr</span>
+                  </>
+                ) : (
+                  <span className="rate-subtext">Price not configured</span>
+                )}
               </div>
             </div>
             <div className="pricing-tile">
               <div className="field-label">Full-day rate</div>
               <div className="room-rate-value">
-                {formatInr(effectiveFullDay)} <span className="room-rate-unit">/ day</span>
+                {effectiveFullDay !== null ? (
+                  <>
+                    {formatInr(effectiveFullDay)} <span className="room-rate-unit">/ day</span>
+                  </>
+                ) : (
+                  <span className="rate-subtext">Price not configured</span>
+                )}
               </div>
             </div>
           </div>
-        ) : null}
+        )}
 
         <div className="room-card-footer">
           <span className="rate-subtext">

@@ -87,13 +87,15 @@ registerHooks({
 const {
   OperationsDashboardView,
   OperationsPage,
+  awaitTrackedReloadTasks,
   buildOperationsBookingQueryFilters,
-  executeBookingExtension,
   executeBookingLifecycleAction,
+  executeCreateStaffBooking,
   executeRecordPayment,
   executeRefundPayment,
   executeRoomStatusUpdate,
   executeUpdatePaymentStatus,
+  executeUpdateStaffBooking,
   fetchOperationsBookingCounts,
   fetchOwnerBranchMetrics,
   loadAuthorizedBookingPayments,
@@ -1992,712 +1994,6 @@ test("executeBookingLifecycleAction and OperationsDashboardView suppress false s
   }
 });
 
-test("executeBookingExtension performs hourly and full-day extensions with exact payloads, backend financial summary, synced refreshes, and zero payment API calls", async () => {
-  const originalFetch = globalThis.fetch;
-  const store = new Map<string, string>();
-  (globalThis as unknown as { window?: unknown }).window = {
-    localStorage: {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        store.set(k, v);
-      },
-      removeItem: (k: string) => {
-        store.delete(k);
-      },
-    },
-  };
-  setStoredTokens({ access_token: "ops-token", refresh_token: "ops-refresh" });
-
-  const apiCalls: Array<{ url: string; method?: string; body: Record<string, unknown> }> = [];
-
-  globalThis.fetch = async (input, init) => {
-    const url = typeof input === "string" ? input : input.url;
-    const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-    apiCalls.push({ url, method: init?.method, body });
-
-    if (url.endsWith("/bookings/811/extend")) {
-      return jsonResponse({
-        message: "Booking stay extended successfully.",
-        booking: {
-          ...SAMPLE_BOOKING,
-          id: 811,
-          booking_reference: "HGR-EXT811",
-          branch_id: 1,
-          room_id: 10,
-          booking_type: "hourly",
-          status: "checked_in",
-          check_in_at: "2026-12-03T06:00:00Z",
-          check_out_at: "2026-12-03T11:00:00Z",
-          duration_units: 5,
-          unit_rate: 900,
-          total_amount: 4500,
-        },
-        financial_summary: {
-          booking_id: 811,
-          booking_reference: "HGR-EXT811",
-          booking_status: "checked_in",
-          currency: "INR",
-          booking_total: 4500,
-          paid_amount: 2700,
-          refunded_amount: 0,
-          outstanding_balance: 1800,
-        },
-      });
-    }
-
-    if (url.endsWith("/bookings/812/extend")) {
-      return jsonResponse({
-        message: "Booking stay extended successfully.",
-        booking: {
-          ...SAMPLE_BOOKING,
-          id: 812,
-          booking_reference: "HGR-EXT812",
-          branch_id: 2,
-          room_id: 20,
-          booking_type: "full_day",
-          status: "checked_in",
-          check_in_at: "2026-12-03T10:00:00Z",
-          check_out_at: "2026-12-06T10:00:00Z",
-          duration_units: 3,
-          unit_rate: 4500,
-          total_amount: 13500,
-        },
-        financial_summary: {
-          booking_id: 812,
-          booking_reference: "HGR-EXT812",
-          booking_status: "checked_in",
-          currency: "INR",
-          booking_total: 13500,
-          paid_amount: 4500,
-          refunded_amount: 500,
-          outstanding_balance: 9000,
-        },
-      });
-    }
-
-    return jsonResponse({ error: "unexpected", message: `Unexpected ${url}` }, 404);
-  };
-
-  try {
-    const ownerUser: AuthUser = {
-      id: 1,
-      full_name: "Owner",
-      email: "owner@hotelhgrand.in",
-      phone: null,
-      role: "owner",
-      branch_id: null,
-      is_active: true,
-      created_at: null,
-    };
-    const ownerScope = resolveOperationsScope(ownerUser, null);
-
-    const hourlyCheckedIn: StaffBooking = {
-      ...SAMPLE_BOOKING,
-      id: 811,
-      booking_reference: "HGR-EXT811",
-      branch_id: 1,
-      room_id: 10,
-      booking_type: "hourly",
-      status: "checked_in",
-      check_in_at: "2026-12-03T06:00:00Z",
-      check_out_at: "2026-12-03T09:00:00Z",
-      duration_units: 3,
-      unit_rate: 900,
-      total_amount: 2700,
-    };
-
-    const fullDayCheckedIn: StaffBooking = {
-      ...SAMPLE_BOOKING,
-      id: 812,
-      booking_reference: "HGR-EXT812",
-      branch_id: 2,
-      room_id: 20,
-      booking_type: "full_day",
-      status: "checked_in",
-      check_in_at: "2026-12-03T10:00:00Z",
-      check_out_at: "2026-12-04T10:00:00Z",
-      duration_units: 1,
-      unit_rate: 4500,
-      total_amount: 4500,
-    };
-
-    const refreshCounts = { bookings: 0, kpiCounts: 0, rooms: 0, ownerComparison: 0 };
-    const reloadSynced = () => {
-      refreshCounts.bookings += 1;
-      refreshCounts.kpiCounts += 1;
-      refreshCounts.rooms += 1;
-      refreshCounts.ownerComparison += 1;
-    };
-
-    let selectedSnapshot: StaffBooking | null = hourlyCheckedIn;
-    let storedSummary: BookingFinancialSummary | null = null;
-    let successMsg: string | null = null;
-    let errorMsg: string | null = null;
-    const busyStates: Array<number | null> = [];
-
-    const hourlyRes = await executeBookingExtension({
-      bookingId: 811,
-      payload: { extend_hours: 2 },
-      scope: ownerScope,
-      booking: selectedSnapshot,
-      busyBookingId: null,
-      setBusyBookingId: (id) => busyStates.push(id),
-      setSuccessMessage: (msg) => {
-        successMsg = msg;
-      },
-      setErrorMessage: (msg) => {
-        errorMsg = msg;
-      },
-      reloadData: reloadSynced,
-      onBookingUpdated: (updated) => {
-        selectedSnapshot = updated;
-      },
-      onFinancialSummary: (summary) => {
-        storedSummary = summary;
-      },
-    });
-
-    assert.equal(apiCalls.length, 1);
-    assert.equal(apiCalls[0].method, "PATCH");
-    assert.ok(apiCalls[0].url.endsWith("/bookings/811/extend"));
-    assert.deepEqual(apiCalls[0].body, { extend_hours: 2 });
-    assert.equal(hourlyRes?.booking.duration_units, 5);
-    assert.equal(hourlyCheckedIn.duration_units, 3); // original snapshot not mutated optimistically
-    assert.deepEqual(busyStates, [811, null]);
-    assert.deepEqual(refreshCounts, { bookings: 1, kpiCounts: 1, rooms: 1, ownerComparison: 1 });
-    assert.equal(storedSummary?.outstanding_balance, 1800);
-    assert.match(successMsg ?? "", /HGR-EXT811 stay extended/);
-    assert.equal(errorMsg, null);
-
-    // Full-day extension
-    const fullDayRes = await executeBookingExtension({
-      bookingId: 812,
-      payload: { extend_days: 2 },
-      scope: ownerScope,
-      booking: fullDayCheckedIn,
-      busyBookingId: null,
-      setBusyBookingId: () => {},
-      setSuccessMessage: (msg) => {
-        successMsg = msg;
-      },
-      setErrorMessage: (msg) => {
-        errorMsg = msg;
-      },
-      reloadData: reloadSynced,
-      onBookingUpdated: (updated) => {
-        selectedSnapshot = updated;
-      },
-      onFinancialSummary: (summary) => {
-        storedSummary = summary;
-      },
-    });
-
-    assert.equal(apiCalls.length, 2);
-    assert.equal(apiCalls[1].method, "PATCH");
-    assert.ok(apiCalls[1].url.endsWith("/bookings/812/extend"));
-    assert.deepEqual(apiCalls[1].body, { extend_days: 2 });
-    assert.equal(fullDayRes?.financial_summary.outstanding_balance, 9000);
-    assert.deepEqual(refreshCounts, { bookings: 2, kpiCounts: 2, rooms: 2, ownerComparison: 2 });
-    assert.ok(apiCalls.every((call) => !call.url.includes("/payments")));
-
-    // Financial summary renders in OperationsDashboardView and preserves across refresh of same booking,
-    // while clearing when switching booking or changing branch
-    const syncedSameBooking = resolveSelectedBookingWithLiveData(
-      selectedSnapshot,
-      [fullDayRes!.booking],
-      SAMPLE_ROOMS
-    );
-    assert.equal(syncedSameBooking?.id, 812);
-    assert.equal(storedSummary?.booking_id, 812);
-
-    const viewWithSummary = renderToStaticMarkup(
-      React.createElement(
-        MemoryRouter,
-        null,
-        React.createElement(OperationsDashboardView, {
-          user: ownerUser,
-          scope: ownerScope,
-          branches: SAMPLE_BRANCHES,
-          branchesLoading: false,
-          branchesError: null,
-          onRetryBranches: () => {},
-          selectedBranchId: null,
-          onBranchChange: () => {},
-          kpiItems: [],
-          kpisLoading: false,
-          kpiWarning: null,
-          comparisonRows: [],
-          comparisonLoading: false,
-          comparisonError: null,
-          comparisonWarning: null,
-          onRetryComparison: () => {},
-          rooms: SAMPLE_ROOMS,
-          roomSummary: summarizeRoomOperationalStatuses(SAMPLE_ROOMS),
-          roomsLoading: false,
-          roomsError: null,
-          onRetryRooms: () => {},
-          busyRoomId: null,
-          roomStatusSuccess: null,
-          roomStatusError: null,
-          onUpdateRoomStatus: () => {},
-          onDismissRoomStatusSuccess: () => {},
-          onDismissRoomStatusError: () => {},
-          filters: EMPTY_BOOKING_FILTERS,
-          onFiltersChange: () => {},
-          onResetFilters: () => {},
-          onRefreshBookings: () => {},
-          dateRangeError: null,
-          bookingsData: null,
-          bookingsLoading: false,
-          bookingsError: null,
-          onRetryBookings: () => {},
-          onPageChange: () => {},
-          selectedBooking: syncedSameBooking,
-          onSelectBooking: () => {},
-          onClearSelectedBooking: () => {},
-          busyBookingId: null,
-          lifecycleSuccess: successMsg,
-          lifecycleError: null,
-          onCheckInBooking: () => {},
-          onCheckOutBooking: () => {},
-          onExtendBooking: () => {},
-          extensionFinancialSummary: storedSummary,
-          onDismissExtensionFinancialSummary: () => {},
-          onDismissLifecycleSuccess: () => {},
-          onDismissLifecycleError: () => {},
-          onRefreshDashboard: () => {},
-          refreshingAny: false,
-        })
-      )
-    );
-    assert.match(viewWithSummary, /Authoritative Financial Summary \(HGR-EXT812\)/);
-    assert.ok(viewWithSummary.includes(formatInr(13500)));
-    assert.ok(viewWithSummary.includes(formatInr(9000)));
-
-    // Switching to another booking ID or clearing on branch change (booking = null) hides/clears stale summary
-    const viewAfterSwitch = renderToStaticMarkup(
-      React.createElement(
-        MemoryRouter,
-        null,
-        React.createElement(OperationsDashboardView, {
-          user: ownerUser,
-          scope: ownerScope,
-          branches: SAMPLE_BRANCHES,
-          branchesLoading: false,
-          branchesError: null,
-          onRetryBranches: () => {},
-          selectedBranchId: 1,
-          onBranchChange: () => {},
-          kpiItems: [],
-          kpisLoading: false,
-          kpiWarning: null,
-          comparisonRows: [],
-          comparisonLoading: false,
-          comparisonError: null,
-          comparisonWarning: null,
-          onRetryComparison: () => {},
-          rooms: SAMPLE_ROOMS,
-          roomSummary: summarizeRoomOperationalStatuses(SAMPLE_ROOMS),
-          roomsLoading: false,
-          roomsError: null,
-          onRetryRooms: () => {},
-          busyRoomId: null,
-          roomStatusSuccess: null,
-          roomStatusError: null,
-          onUpdateRoomStatus: () => {},
-          onDismissRoomStatusSuccess: () => {},
-          onDismissRoomStatusError: () => {},
-          filters: EMPTY_BOOKING_FILTERS,
-          onFiltersChange: () => {},
-          onResetFilters: () => {},
-          onRefreshBookings: () => {},
-          dateRangeError: null,
-          bookingsData: null,
-          bookingsLoading: false,
-          bookingsError: null,
-          onRetryBookings: () => {},
-          onPageChange: () => {},
-          selectedBooking: hourlyCheckedIn,
-          onSelectBooking: () => {},
-          onClearSelectedBooking: () => {},
-          busyBookingId: null,
-          lifecycleSuccess: null,
-          lifecycleError: null,
-          onCheckInBooking: () => {},
-          onCheckOutBooking: () => {},
-          onExtendBooking: () => {},
-          extensionFinancialSummary: null,
-          onDismissExtensionFinancialSummary: () => {},
-          onDismissLifecycleSuccess: () => {},
-          onDismissLifecycleError: () => {},
-          onRefreshDashboard: () => {},
-          refreshingAny: false,
-        })
-      )
-    );
-    assert.doesNotMatch(viewAfterSwitch, /Authoritative Financial Summary/);
-  } finally {
-    clearStoredTokens();
-    globalThis.fetch = originalFetch;
-    delete (globalThis as unknown as { window?: unknown }).window;
-  }
-});
-
-test("executeBookingExtension shares synchronous lock with lifecycle actions, isolates branch managers, handles 400/409/401/403/404/network and refresh failures cleanly", async () => {
-  const originalFetch = globalThis.fetch;
-  const store = new Map<string, string>();
-  (globalThis as unknown as { window?: unknown }).window = {
-    localStorage: {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        store.set(k, v);
-      },
-      removeItem: (k: string) => {
-        store.delete(k);
-      },
-    },
-  };
-  setStoredTokens({ access_token: "ops-token", refresh_token: "ops-refresh" });
-
-  let patchCalls = 0;
-  let releaseExtend!: () => void;
-  const extendGate = new Promise<void>((resolve) => {
-    releaseExtend = resolve;
-  });
-  let mode: "slow-200" | "400" | "409" | "401" | "403" | "404" | "network" = "slow-200";
-
-  globalThis.fetch = async () => {
-    patchCalls += 1;
-    if (mode === "slow-200") {
-      await extendGate;
-      return jsonResponse({
-        message: "Booking stay extended successfully.",
-        booking: {
-          ...SAMPLE_BOOKING,
-          id: 820,
-          booking_reference: "HGR-EXT820",
-          branch_id: 1,
-          booking_type: "hourly",
-          status: "checked_in",
-          check_in_at: "2026-12-03T06:00:00Z",
-          check_out_at: "2026-12-03T10:00:00Z",
-          duration_units: 4,
-          unit_rate: 900,
-          total_amount: 3600,
-        },
-        financial_summary: {
-          booking_id: 820,
-          booking_reference: "HGR-EXT820",
-          booking_status: "checked_in",
-          currency: "INR",
-          booking_total: 3600,
-          paid_amount: 1800,
-          refunded_amount: 0,
-          outstanding_balance: 1800,
-        },
-      });
-    }
-    if (mode === "400") {
-      return jsonResponse({ error: "validation_error", message: "Maximum extension reached." }, 400);
-    }
-    if (mode === "409") {
-      return jsonResponse(
-        { error: "booking_conflict", message: "Room is reserved for another guest at that time." },
-        409
-      );
-    }
-    if (mode === "401") {
-      return jsonResponse({ error: "unauthorized", message: "Session expired." }, 401);
-    }
-    if (mode === "403") {
-      return jsonResponse({ error: "forbidden", message: "Not authorized for this branch." }, 403);
-    }
-    if (mode === "404") {
-      return jsonResponse({ error: "not_found", message: "Booking not found." }, 404);
-    }
-    throw new TypeError("Failed to fetch");
-  };
-
-  try {
-    const managerUser: AuthUser = {
-      id: 2,
-      full_name: "HYD Manager",
-      email: "hyd@hotelhgrand.in",
-      phone: null,
-      role: "branch_manager",
-      branch_id: 1,
-      is_active: true,
-      created_at: null,
-    };
-    const managerScope = resolveOperationsScope(managerUser, 2);
-
-    const hydCheckedIn: StaffBooking = {
-      ...SAMPLE_BOOKING,
-      id: 820,
-      booking_reference: "HGR-EXT820",
-      branch_id: 1,
-      booking_type: "hourly",
-      status: "checked_in",
-      check_in_at: "2026-12-03T06:00:00Z",
-      check_out_at: "2026-12-03T09:00:00Z",
-      duration_units: 3,
-      unit_rate: 900,
-      total_amount: 2700,
-    };
-    const mumCheckedIn: StaffBooking = {
-      ...hydCheckedIn,
-      id: 821,
-      booking_reference: "HGR-EXT821",
-      branch_id: 2,
-    };
-    const notCheckedIn: StaffBooking = {
-      ...hydCheckedIn,
-      id: 822,
-      status: "confirmed",
-    };
-
-    const sharedLockRef: { current: number | null } = { current: null };
-    let busyState: number | null = null;
-    let successMsg: string | null = null;
-    let errorMsg: string | null = null;
-    let summaryState: BookingFinancialSummary | null = null;
-    let reloads = 0;
-
-    // 1. Cross-branch manager blocked before PATCH
-    assert.equal(
-      await executeBookingExtension({
-        bookingId: 821,
-        payload: { extend_hours: 1 },
-        scope: managerScope,
-        booking: mumCheckedIn,
-        busyBookingId: null,
-        inFlightRef: sharedLockRef,
-        setBusyBookingId: (id) => {
-          busyState = id;
-        },
-        setSuccessMessage: (msg) => {
-          successMsg = msg;
-        },
-        setErrorMessage: (msg) => {
-          errorMsg = msg;
-        },
-        reloadData: () => {
-          reloads += 1;
-        },
-      }),
-      null
-    );
-    assert.equal(patchCalls, 0);
-    assert.match(errorMsg ?? "", /assigned branch/i);
-
-    // 2. Non-checked_in booking & invalid payload blocked client-side before PATCH
-    assert.equal(
-      await executeBookingExtension({
-        bookingId: 822,
-        payload: { extend_hours: 1 },
-        scope: managerScope,
-        booking: notCheckedIn,
-        busyBookingId: null,
-        inFlightRef: sharedLockRef,
-        setBusyBookingId: (id) => {
-          busyState = id;
-        },
-        setSuccessMessage: (msg) => {
-          successMsg = msg;
-        },
-        setErrorMessage: (msg) => {
-          errorMsg = msg;
-        },
-        reloadData: () => {
-          reloads += 1;
-        },
-      }),
-      null
-    );
-    assert.equal(
-      await executeBookingExtension({
-        bookingId: 820,
-        payload: { extend_days: 1 }, // mismatched for hourly
-        scope: managerScope,
-        booking: hydCheckedIn,
-        busyBookingId: null,
-        inFlightRef: sharedLockRef,
-        setBusyBookingId: (id) => {
-          busyState = id;
-        },
-        setSuccessMessage: (msg) => {
-          successMsg = msg;
-        },
-        setErrorMessage: (msg) => {
-          errorMsg = msg;
-        },
-        reloadData: () => {
-          reloads += 1;
-        },
-      }),
-      null
-    );
-    assert.equal(patchCalls, 0);
-
-    // 3. Same-tick synchronous lock blocks both duplicate extend AND concurrent check-out on same booking
-    const firstExtend = executeBookingExtension({
-      bookingId: 820,
-      payload: { extend_hours: 1 },
-      scope: managerScope,
-      booking: hydCheckedIn,
-      busyBookingId: null,
-      inFlightRef: sharedLockRef,
-      setBusyBookingId: (id) => {
-        busyState = id;
-      },
-      setSuccessMessage: (msg) => {
-        successMsg = msg;
-      },
-      setErrorMessage: (msg) => {
-        errorMsg = msg;
-      },
-      reloadData: () => {
-        reloads += 1;
-      },
-      onFinancialSummary: (s) => {
-        summaryState = s;
-      },
-    });
-    const concurrentCheckOut = executeBookingLifecycleAction({
-      bookingId: 820,
-      action: "check_out",
-      scope: managerScope,
-      booking: hydCheckedIn,
-      busyBookingId: null, // stale closure before re-render
-      inFlightRef: sharedLockRef,
-      setBusyBookingId: (id) => {
-        busyState = id;
-      },
-      setSuccessMessage: (msg) => {
-        successMsg = msg;
-      },
-      setErrorMessage: (msg) => {
-        errorMsg = msg;
-      },
-      reloadData: () => {
-        reloads += 1;
-      },
-    });
-
-    assert.equal(sharedLockRef.current, 820);
-    assert.equal(await concurrentCheckOut, null);
-    assert.equal(patchCalls, 1);
-
-    releaseExtend();
-    await firstExtend;
-    assert.equal(sharedLockRef.current, null);
-    assert.equal(busyState, null);
-    assert.equal(reloads, 1);
-    assert.equal(summaryState?.booking_total, 3600);
-    assert.match(successMsg ?? "", /HGR-EXT820 stay extended/);
-
-    // 4. Refresh failure suppresses success banner and omits unverified summary update
-    mode = "slow-200";
-    summaryState = null;
-    await executeBookingExtension({
-      bookingId: 820,
-      payload: { extend_hours: 1 },
-      scope: managerScope,
-      booking: hydCheckedIn,
-      busyBookingId: null,
-      inFlightRef: sharedLockRef,
-      setBusyBookingId: (id) => {
-        busyState = id;
-      },
-      setSuccessMessage: (msg) => {
-        successMsg = msg;
-      },
-      setErrorMessage: (msg) => {
-        errorMsg = msg;
-      },
-      reloadData: async () => {
-        throw new Error("KPI summary reload failed");
-      },
-      onFinancialSummary: (s) => {
-        summaryState = s;
-      },
-    });
-    assert.equal(successMsg, null);
-    assert.equal(summaryState, null);
-    assert.match(errorMsg ?? "", /refreshing live dashboard data failed: KPI summary reload failed/);
-    assert.equal(hydCheckedIn.duration_units, 3);
-
-    // 5. 409 conflict refreshes authoritative data and does not optimistically mutate
-    mode = "409";
-    await executeBookingExtension({
-      bookingId: 820,
-      payload: { extend_hours: 1 },
-      scope: managerScope,
-      booking: hydCheckedIn,
-      busyBookingId: null,
-      inFlightRef: sharedLockRef,
-      setBusyBookingId: (id) => {
-        busyState = id;
-      },
-      setSuccessMessage: (msg) => {
-        successMsg = msg;
-      },
-      setErrorMessage: (msg) => {
-        errorMsg = msg;
-      },
-      reloadData: () => {
-        reloads += 1;
-      },
-    });
-    assert.equal(reloads, 2);
-    assert.equal(successMsg, null);
-    assert.match(errorMsg ?? "", /reserved for another guest/);
-    assert.equal(hydCheckedIn.duration_units, 3);
-
-    // 6. 400, 401, 403, 404, and network errors handled safely without optimistic mutation or reload
-    for (const [errMode, expectedPattern] of [
-      ["400", /Maximum extension reached/],
-      ["401", /Session expired/],
-      ["403", /Not authorized for this branch/],
-      ["404", /Booking not found/],
-      ["network", /Unable to reach the HotelHGrand server/],
-    ] as const) {
-      mode = errMode;
-      const result = await executeBookingExtension({
-        bookingId: 820,
-        payload: { extend_hours: 1 },
-        scope: managerScope,
-        booking: hydCheckedIn,
-        busyBookingId: null,
-        inFlightRef: sharedLockRef,
-        setBusyBookingId: (id) => {
-          busyState = id;
-        },
-        setSuccessMessage: (msg) => {
-          successMsg = msg;
-        },
-        setErrorMessage: (msg) => {
-          errorMsg = msg;
-        },
-        reloadData: () => {
-          reloads += 1;
-        },
-      });
-      assert.equal(result, null);
-      assert.equal(successMsg, null);
-      assert.equal(busyState, null);
-      assert.equal(sharedLockRef.current, null);
-      assert.match(errorMsg ?? "", expectedPattern);
-      assert.equal(hydCheckedIn.duration_units, 3);
-    }
-    assert.equal(reloads, 2);
-  } finally {
-    clearStoredTokens();
-    globalThis.fetch = originalFetch;
-    delete (globalThis as unknown as { window?: unknown }).window;
-  }
-});
-
 test("loadAuthorizedBookingPayments enforces branch scoping, aborts stale selection fetches, and rejects mismatched payloads", async () => {
   const originalFetch = globalThis.fetch;
   const store = new Map<string, string>();
@@ -3391,7 +2687,7 @@ test("payment mutations share same-tick useRef lock with lifecycle actions, enfo
     );
     assert.equal(apiCalls, 0);
 
-    // 2. Shared synchronous inFlightRef blocks duplicate payment, refund, AND extend/check-out on same tick
+    // 2. Shared synchronous inFlightRef blocks duplicate payment, refund, AND check-out on same tick
     const pCall = executeRecordPayment({
       bookingId: 501,
       payload: { booking_id: 501, amount: 500, payment_method: "cash", status: "completed" },
@@ -3429,9 +2725,9 @@ test("payment mutations share same-tick useRef lock with lifecycle actions, enfo
       setErrorMessage: () => {},
       reloadData: () => {},
     });
-    const concurrentExtend = executeBookingExtension({
+    const concurrentCheckOut = executeBookingLifecycleAction({
       bookingId: 501,
-      payload: { extend_hours: 1 },
+      action: "check_out",
       scope: managerScope,
       booking: hydBooking,
       busyBookingId: null,
@@ -3457,7 +2753,7 @@ test("payment mutations share same-tick useRef lock with lifecycle actions, enfo
 
     assert.equal(sharedLockRef.current, 501);
     assert.equal(await concurrentDuplicatePayment, null);
-    assert.equal(await concurrentExtend, null);
+    assert.equal(await concurrentCheckOut, null);
     assert.equal(await concurrentRefund, null);
     assert.equal(apiCalls, 1);
 
@@ -3620,9 +2916,6 @@ test("payment mutations share same-tick useRef lock with lifecycle actions, enfo
           lifecycleError: null,
           onCheckInBooking: () => {},
           onCheckOutBooking: () => {},
-          onExtendBooking: () => {},
-          extensionFinancialSummary: null,
-          onDismissExtensionFinancialSummary: () => {},
           onDismissLifecycleSuccess: () => {},
           onDismissLifecycleError: () => {},
           bookingPayments: hydLedger,
@@ -3653,4 +2946,1615 @@ test("payment mutations share same-tick useRef lock with lifecycle actions, enfo
     globalThis.fetch = originalFetch;
     delete (globalThis as unknown as { window?: unknown }).window;
   }
+});
+
+test("Stage 2B confirm, cancel (with trimmed reason & zero refunds), and no-show share lock, refresh data, and preserve state on failure", async () => {
+  const originalFetch = globalThis.fetch;
+  const store = new Map<string, string>();
+  (globalThis as unknown as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    },
+  };
+  setStoredTokens({ access_token: "ops-token", refresh_token: "ops-refresh" });
+
+  const requests: Array<{ url: string; method: string; body: unknown }> = [];
+  let mode: "confirm_ok" | "confirm_409" | "cancel_ok" | "cancel_blank" | "no_show_ok" = "confirm_ok";
+
+  const pendingBooking: StaffBooking = {
+    ...SAMPLE_BOOKING,
+    id: 501,
+    branch_id: 1,
+    status: "pending",
+  };
+  const confirmedBooking: StaffBooking = {
+    ...SAMPLE_BOOKING,
+    id: 501,
+    branch_id: 1,
+    status: "confirmed",
+  };
+
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input.toString();
+    const method = init?.method ?? "GET";
+    const parsedBody =
+      typeof init?.body === "string" && init.body.length > 0 ? JSON.parse(init.body) : null;
+    requests.push({ url, method, body: parsedBody });
+
+    if (mode === "confirm_409") {
+      return jsonResponse(
+        { error: "room_unavailable", message: "Room is currently unavailable (cleaning)." },
+        409
+      );
+    }
+    if (mode === "confirm_ok") {
+      return jsonResponse({
+        message: "Booking confirmed successfully.",
+        booking: confirmedBooking,
+      });
+    }
+    if (mode === "cancel_ok" || mode === "cancel_blank") {
+      return jsonResponse({
+        message: "Booking cancelled successfully.",
+        booking: {
+          ...confirmedBooking,
+          status: "cancelled",
+          cancellation_reason: mode === "cancel_ok" ? "Guest flight delayed" : null,
+        },
+      });
+    }
+    return jsonResponse({
+      message: "Booking marked as no_show.",
+      booking: {
+        ...confirmedBooking,
+        status: "no_show",
+      },
+    });
+  };
+
+  try {
+    const managerUser: AuthUser = {
+      id: 2,
+      full_name: "HYD Manager",
+      email: "hyd.mgr@hotelhgrand.in",
+      phone: null,
+      role: "branch_manager",
+      branch_id: 1,
+      is_active: true,
+      created_at: null,
+    };
+    const scope = resolveOperationsScope(managerUser);
+    const sharedLockRef = { current: null as number | null };
+    let busyBookingId: number | null = null;
+    let successMsg: string | null = null;
+    let errorMsg: string | null = null;
+    let reloads = 0;
+    let updated: StaffBooking | null = null;
+
+    // 1. Confirm booking + same-tick duplicate lock prevention
+    const confirmPromise = executeBookingLifecycleAction({
+      bookingId: 501,
+      action: "confirm",
+      scope,
+      booking: pendingBooking,
+      busyBookingId,
+      inFlightRef: sharedLockRef,
+      setBusyBookingId: (id) => {
+        busyBookingId = id;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      reloadData: () => {
+        reloads += 1;
+      },
+      onBookingUpdated: (b) => {
+        updated = b;
+      },
+    });
+
+    const duplicateBlocked = await executeBookingLifecycleAction({
+      bookingId: 501,
+      action: "cancel",
+      scope,
+      booking: pendingBooking,
+      busyBookingId,
+      inFlightRef: sharedLockRef,
+      setBusyBookingId: (id) => {
+        busyBookingId = id;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      reloadData: () => {
+        reloads += 1;
+      },
+    });
+    assert.equal(duplicateBlocked, null);
+
+    const confirmedRes = await confirmPromise;
+    assert.equal(confirmedRes?.status, "confirmed");
+    assert.equal((updated as StaffBooking | null)?.status, "confirmed");
+    assert.equal(requests.length, 1);
+    assert.match(requests[0].url, /\/api\/bookings\/501\/confirm$/);
+    assert.equal(requests[0].method, "PATCH");
+    assert.match(successMsg ?? "", /confirmed and room slot reserved/i);
+    assert.equal(errorMsg, null);
+    assert.equal(reloads, 1);
+    assert.equal(busyBookingId, null);
+    assert.equal(sharedLockRef.current, null);
+
+    // 2. Confirm 409 conflict refreshes authoritative data and preserves prior state
+    mode = "confirm_409";
+    updated = null;
+    const conflictRes = await executeBookingLifecycleAction({
+      bookingId: 501,
+      action: "confirm",
+      scope,
+      booking: pendingBooking,
+      busyBookingId,
+      inFlightRef: sharedLockRef,
+      setBusyBookingId: (id) => {
+        busyBookingId = id;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      reloadData: () => {
+        reloads += 1;
+      },
+      onBookingUpdated: (b) => {
+        updated = b;
+      },
+    });
+    assert.equal(conflictRes, null);
+    assert.equal(updated, null);
+    assert.equal(successMsg, null);
+    assert.match(errorMsg ?? "", /Room is currently unavailable \(cleaning\)/);
+    assert.equal(reloads, 2);
+
+    // 3. Cancel with trimmed optional reason + zero refund/payment API calls
+    mode = "cancel_ok";
+    requests.length = 0;
+    const cancelRes = await executeBookingLifecycleAction({
+      bookingId: 501,
+      action: "cancel",
+      cancellationReason: "  Guest flight delayed  ",
+      scope,
+      booking: confirmedBooking,
+      busyBookingId,
+      inFlightRef: sharedLockRef,
+      setBusyBookingId: (id) => {
+        busyBookingId = id;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      reloadData: () => {
+        reloads += 1;
+      },
+      onBookingUpdated: (b) => {
+        updated = b;
+      },
+    });
+    assert.equal(cancelRes?.status, "cancelled");
+    assert.equal(requests.length, 1);
+    assert.match(requests[0].url, /\/api\/bookings\/501\/cancel$/);
+    assert.deepEqual(requests[0].body, { cancellation_reason: "Guest flight delayed" });
+    assert.equal(
+      requests.some((r) => r.url.includes("/payments") || r.url.includes("/refund")),
+      false
+    );
+    assert.match(successMsg ?? "", /No automatic refund was processed/i);
+    assert.equal(reloads, 3);
+
+    // Blank reason is omitted on cancel
+    mode = "cancel_blank";
+    requests.length = 0;
+    await executeBookingLifecycleAction({
+      bookingId: 501,
+      action: "cancel",
+      cancellationReason: "   ",
+      scope,
+      booking: pendingBooking,
+      busyBookingId,
+      inFlightRef: sharedLockRef,
+      setBusyBookingId: (id) => {
+        busyBookingId = id;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      reloadData: () => {
+        reloads += 1;
+      },
+    });
+    assert.equal(requests[0].body, null);
+
+    // 4. Mark no-show calls /no-show, forbids pending bookings locally, and never modifies payments
+    const pendingNoShowBlocked = await executeBookingLifecycleAction({
+      bookingId: 501,
+      action: "no_show",
+      scope,
+      booking: pendingBooking,
+      busyBookingId,
+      inFlightRef: sharedLockRef,
+      setBusyBookingId: (id) => {
+        busyBookingId = id;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      reloadData: () => {
+        reloads += 1;
+      },
+    });
+    assert.equal(pendingNoShowBlocked, null);
+    assert.match(errorMsg ?? "", /confirmed before marking as no-show/i);
+
+    mode = "no_show_ok";
+    requests.length = 0;
+    const noShowRes = await executeBookingLifecycleAction({
+      bookingId: 501,
+      action: "no_show",
+      scope,
+      booking: confirmedBooking,
+      busyBookingId,
+      inFlightRef: sharedLockRef,
+      setBusyBookingId: (id) => {
+        busyBookingId = id;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      reloadData: () => {
+        reloads += 1;
+      },
+    });
+    assert.equal(noShowRes?.status, "no_show");
+    assert.equal(requests.length, 1);
+    assert.match(requests[0].url, /\/api\/bookings\/501\/no-show$/);
+    assert.equal(
+      requests.some((r) => r.url.includes("/payments") || r.url.includes("/refund")),
+      false
+    );
+    assert.match(successMsg ?? "", /existing payments remain unchanged/i);
+
+    // 5. Branch manager cross-branch confirmation is rejected before any fetch
+    requests.length = 0;
+    const crossBranchPending: StaffBooking = {
+      ...pendingBooking,
+      branch_id: 2,
+    };
+    const crossRes = await executeBookingLifecycleAction({
+      bookingId: 501,
+      action: "confirm",
+      scope,
+      booking: crossBranchPending,
+      busyBookingId,
+      inFlightRef: sharedLockRef,
+      setBusyBookingId: (id) => {
+        busyBookingId = id;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      reloadData: () => {
+        reloads += 1;
+      },
+    });
+    assert.equal(crossRes, null);
+    assert.equal(requests.length, 0);
+    assert.match(errorMsg ?? "", /assigned branch/i);
+
+    // 6. OperationsDashboardView renders Stage 2C BookingEditModal without firing unsolicited requests
+    requests.length = 0;
+    const editModalHtml = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(OperationsDashboardView, {
+          user: managerUser,
+          scope,
+          branches: [],
+          branchesLoading: false,
+          branchesError: null,
+          onRetryBranches: () => {},
+          selectedBranchId: 1,
+          onBranchChange: () => {},
+          kpiItems: [],
+          kpisLoading: false,
+          kpiWarning: null,
+          comparisonRows: [],
+          comparisonLoading: false,
+          comparisonError: null,
+          comparisonWarning: null,
+          onRetryComparison: () => {},
+          rooms: SAMPLE_ROOMS.filter((r) => r.branch_id === 1),
+          roomSummary: summarizeRoomOperationalStatuses(
+            SAMPLE_ROOMS.filter((r) => r.branch_id === 1)
+          ),
+          roomsLoading: false,
+          roomsError: null,
+          onRetryRooms: () => {},
+          busyRoomId: null,
+          roomStatusSuccess: null,
+          roomStatusError: null,
+          onUpdateRoomStatus: () => {},
+          onDismissRoomStatusSuccess: () => {},
+          onDismissRoomStatusError: () => {},
+          filters: EMPTY_BOOKING_FILTERS,
+          onFiltersChange: () => {},
+          onResetFilters: () => {},
+          onRefreshBookings: () => {},
+          dateRangeError: null,
+          bookingsData: null,
+          bookingsLoading: false,
+          bookingsError: null,
+          onRetryBookings: () => {},
+          onPageChange: () => {},
+          selectedBooking: confirmedBooking,
+          onSelectBooking: () => {},
+          onClearSelectedBooking: () => {},
+          busyBookingId: null,
+          lifecycleSuccess: null,
+          lifecycleError: null,
+          onCheckInBooking: () => {},
+          onCheckOutBooking: () => {},
+          onConfirmBooking: () => {},
+          onEditBooking: () => {},
+          onCancelBooking: () => {},
+          onMarkNoShowBooking: () => {},
+          editingBooking: confirmedBooking,
+          onCloseEditBooking: () => {},
+          onSubmitBookingEdit: () => {},
+          bookingEditError: null,
+          onDismissBookingEditError: () => {},
+          onDismissLifecycleSuccess: () => {},
+          onDismissLifecycleError: () => {},
+          onRefreshDashboard: () => {},
+          refreshingAny: false,
+        })
+      )
+    );
+    assert.match(editModalHtml, /Edit Booking — .*HGR-OPS501/);
+    assert.doesNotMatch(editModalHtml, /Booking edit form coming in next stage/);
+    assert.match(
+      editModalHtml,
+      /Customer, room, branch, booking source, booking status, stay option, and scheduled check-in\/check-out times are locked/i
+    );
+    assert.doesNotMatch(editModalHtml, /ops-booking-edit-type|ops-booking-edit-check-in|ops-booking-edit-check-out/);
+    assert.match(editModalHtml, /Save Booking Changes/);
+    assert.equal(requests.length, 0);
+  } finally {
+    clearStoredTokens();
+    globalThis.fetch = originalFetch;
+    delete (globalThis as unknown as { window?: unknown }).window;
+  }
+});
+
+test("Stage 2C: executeUpdateStaffBooking enforces branch scope, shared lock, refresh failure safety, and payment safeguard conflicts", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests: Array<{ url: string; method: string; body: Record<string, unknown> | null }> = [];
+  let mode:
+    | "update_ok"
+    | "conflict_below_paid"
+    | "bad_request"
+    | "not_found"
+    | "network_error" = "update_ok";
+
+  const baseBooking: StaffBooking = {
+    id: 501,
+    booking_reference: "HGR-OPS501",
+    user_id: 22,
+    branch_id: 1,
+    room_id: 101,
+    booking_type: "hourly",
+    booking_source: "walk_in",
+    status: "confirmed",
+    check_in_at: "2026-12-05T04:30:00Z",
+    check_out_at: "2026-12-05T07:30:00Z",
+    duration_units: 3,
+    guest_count: 2,
+    unit_rate: 750,
+    total_amount: 2250,
+    special_requests: "High floor",
+    cancellation_reason: null,
+    created_at: "2026-12-01T10:00:00Z",
+    updated_at: "2026-12-01T10:00:00Z",
+    customer: {
+      id: 22,
+      full_name: "Priya Sharma",
+      email: "priya@example.com",
+      phone: "9988776655",
+    },
+    branch: {
+      id: 1,
+      name: "Hyderabad Central",
+      code: "HYD",
+      city: "Hyderabad",
+    },
+    room: {
+      id: 101,
+      room_number: "101",
+      floor: 1,
+      is_ac: true,
+      status: "available",
+      category_name: "Standard Executive",
+    },
+  };
+
+  const store = new Map<string, string>();
+  (globalThis as unknown as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    },
+  };
+  setStoredTokens({ access_token: "mgr-token", refresh_token: "mgr-refresh" });
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.toString();
+    const method = init?.method ?? "GET";
+    const parsedBody =
+      typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null;
+    requests.push({ url, method, body: parsedBody });
+
+    if (mode === "network_error") {
+      throw new Error("Socket hangup during booking save");
+    }
+    if (mode === "conflict_below_paid") {
+      return new Response(
+        JSON.stringify({
+          error: "total_below_paid_amount",
+          message:
+            "Revised booking total cannot be less than net collected payments (INR 2,000.00).",
+        }),
+        { status: 409, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    if (mode === "bad_request") {
+      return new Response(
+        JSON.stringify({
+          error: "validation_error",
+          message: "guest_count exceeds room maximum occupancy of 2.",
+        }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    if (mode === "not_found") {
+      return new Response(
+        JSON.stringify({
+          error: "not_found",
+          message: "Booking 501 not found.",
+        }),
+        { status: 404, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    return new Response(
+      JSON.stringify({
+        message: "Booking updated successfully.",
+        booking: {
+          ...baseBooking,
+          guest_count: (parsedBody?.guest_count as number) ?? baseBooking.guest_count,
+          special_requests:
+            parsedBody && "special_requests" in parsedBody
+              ? (parsedBody.special_requests as string | null)
+              : baseBooking.special_requests,
+          total_amount: 3000,
+          updated_at: "2026-12-01T11:15:00Z",
+        },
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const scope = {
+      isOwner: false,
+      isBranchManager: true,
+      assignedBranchId: 1,
+      selectedBranchId: 1,
+      effectiveBranchId: 1,
+      canSelectBranch: false,
+      missingAssignedBranch: false,
+    };
+
+    const sharedLockRef: { current: number | null } = { current: null };
+    let busyBookingId: number | null = null;
+    let successMsg: string | null = null;
+    let errorMsg: string | null = null;
+    let modalErrMsg: string | null = null;
+    let reloads = 0;
+    let updatedSnapshot: StaffBooking | null = null;
+
+    // 1. Authorized edit + shared lock blocks concurrent lifecycle transition
+    const editPromise = executeUpdateStaffBooking({
+      bookingId: 501,
+      payload: {
+        guest_count: 3,
+        special_requests: "Extra pillows",
+      },
+      scope,
+      booking: baseBooking,
+      busyBookingId,
+      inFlightRef: sharedLockRef,
+      setBusyBookingId: (id) => {
+        busyBookingId = id;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      setModalErrorMessage: (m) => {
+        modalErrMsg = m;
+      },
+      reloadData: () => {
+        reloads += 1;
+      },
+      onBookingUpdated: (b) => {
+        updatedSnapshot = b;
+      },
+    });
+
+    const concurrentLifecycle = await executeBookingLifecycleAction({
+      bookingId: 501,
+      action: "check_in",
+      scope,
+      booking: baseBooking,
+      busyBookingId,
+      inFlightRef: sharedLockRef,
+      setBusyBookingId: (id) => {
+        busyBookingId = id;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      reloadData: () => {
+        reloads += 1;
+      },
+    });
+    assert.equal(concurrentLifecycle, null);
+
+    const editRes = await editPromise;
+    assert.equal(editRes?.refreshed, true);
+    assert.equal(editRes?.booking.total_amount, 3000);
+    assert.equal(updatedSnapshot?.id, 501);
+    assert.equal(reloads, 1);
+    assert.equal(busyBookingId, null);
+    assert.equal(sharedLockRef.current, null);
+    assert.equal(modalErrMsg, null);
+    assert.equal(errorMsg, null);
+    assert.match(successMsg ?? "", /HGR-OPS501 details updated/i);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, "PUT");
+    assert.match(requests[0].url, /\/api\/bookings\/501$/);
+    assert.deepEqual(requests[0].body, {
+      guest_count: 3,
+      special_requests: "Extra pillows",
+    });
+
+    // 2. Refresh failure after server update suppresses false success banner and marks refreshed: false
+    requests.length = 0;
+    updatedSnapshot = null;
+    const refreshFailRes = await executeUpdateStaffBooking({
+      bookingId: 501,
+      payload: { special_requests: null },
+      scope,
+      booking: baseBooking,
+      busyBookingId,
+      inFlightRef: sharedLockRef,
+      setBusyBookingId: (id) => {
+        busyBookingId = id;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      setModalErrorMessage: (m) => {
+        modalErrMsg = m;
+      },
+      reloadData: async () => {
+        throw new Error("Dashboard refresh timed out");
+      },
+      onBookingUpdated: (b) => {
+        updatedSnapshot = b;
+      },
+    });
+    assert.equal(refreshFailRes?.refreshed, false);
+    assert.equal(updatedSnapshot?.id, 501);
+    assert.equal(successMsg, null);
+    assert.match(errorMsg ?? "", /refreshing live dashboard data failed/i);
+    assert.match(modalErrMsg ?? "", /refreshing live dashboard data failed/i);
+
+    // 3. 409 total_below_paid_amount refreshes data, keeps parent unchanged, and displays modal error
+    mode = "conflict_below_paid";
+    requests.length = 0;
+    updatedSnapshot = null;
+    reloads = 0;
+    const conflictRes = await executeUpdateStaffBooking({
+      bookingId: 501,
+      payload: { guest_count: 1 },
+      scope,
+      booking: baseBooking,
+      busyBookingId,
+      inFlightRef: sharedLockRef,
+      setBusyBookingId: (id) => {
+        busyBookingId = id;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      setModalErrorMessage: (m) => {
+        modalErrMsg = m;
+      },
+      reloadData: () => {
+        reloads += 1;
+      },
+      onBookingUpdated: (b) => {
+        updatedSnapshot = b;
+      },
+    });
+    assert.equal(conflictRes, null);
+    assert.equal(updatedSnapshot, null);
+    assert.equal(reloads, 1);
+    assert.equal(successMsg, null);
+    assert.match(modalErrMsg ?? "", /net collected payments/i);
+
+    // 4. 400 validation error & 404 & network error preserve parent snapshot cleanly
+    for (const errMode of ["bad_request", "not_found", "network_error"] as const) {
+      mode = errMode;
+      updatedSnapshot = null;
+      const errRes = await executeUpdateStaffBooking({
+        bookingId: 501,
+        payload: { guest_count: 5 },
+        scope,
+        booking: baseBooking,
+        busyBookingId,
+        inFlightRef: sharedLockRef,
+        setBusyBookingId: (id) => {
+          busyBookingId = id;
+        },
+        setSuccessMessage: (m) => {
+          successMsg = m;
+        },
+        setErrorMessage: (m) => {
+          errorMsg = m;
+        },
+        setModalErrorMessage: (m) => {
+          modalErrMsg = m;
+        },
+        reloadData: () => {
+          reloads += 1;
+        },
+        onBookingUpdated: (b) => {
+          updatedSnapshot = b;
+        },
+      });
+      assert.equal(errRes, null);
+      assert.equal(updatedSnapshot, null);
+      assert.equal(successMsg, null);
+      assert.ok(modalErrMsg);
+    }
+
+    // 5. Cross-branch manager & checked_in booking blocked before any HTTP call
+    requests.length = 0;
+    const crossBranchRes = await executeUpdateStaffBooking({
+      bookingId: 501,
+      payload: { guest_count: 1 },
+      scope,
+      booking: { ...baseBooking, branch_id: 2 },
+      busyBookingId,
+      inFlightRef: sharedLockRef,
+      setBusyBookingId: (id) => {
+        busyBookingId = id;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      setModalErrorMessage: (m) => {
+        modalErrMsg = m;
+      },
+      reloadData: () => {},
+    });
+    assert.equal(crossBranchRes, null);
+    assert.equal(requests.length, 0);
+    assert.match(modalErrMsg ?? "", /assigned branch/i);
+
+    const checkedInRes = await executeUpdateStaffBooking({
+      bookingId: 501,
+      payload: { guest_count: 1 },
+      scope,
+      booking: { ...baseBooking, status: "checked_in" },
+      busyBookingId,
+      inFlightRef: sharedLockRef,
+      setBusyBookingId: (id) => {
+        busyBookingId = id;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      setModalErrorMessage: (m) => {
+        modalErrMsg = m;
+      },
+      reloadData: () => {},
+    });
+    assert.equal(checkedInRes, null);
+    assert.equal(requests.length, 0);
+    assert.match(modalErrMsg ?? "", /Checked-in stays cannot be edited in software/i);
+  } finally {
+    clearStoredTokens();
+    globalThis.fetch = originalFetch;
+    delete (globalThis as unknown as { window?: unknown }).window;
+  }
+});
+
+test("Stage 3D: OperationsDashboardView exposes Create Booking by role, passes branch scope to StaffBookingCreateModal, and shows newly selected Pending booking", () => {
+  const ownerUser: AuthUser = {
+    id: 1,
+    full_name: "Srikanth Owner",
+    email: "owner@hotelhgrand.in",
+    phone: null,
+    role: "owner",
+    branch_id: null,
+    is_active: true,
+    created_at: null,
+  };
+  const managerUser: AuthUser = {
+    id: 2,
+    full_name: "HYD Manager",
+    email: "hyd.mgr@hotelhgrand.in",
+    phone: null,
+    role: "branch_manager",
+    branch_id: 1,
+    is_active: true,
+    created_at: null,
+    branch: {
+      id: 1,
+      code: "HYD-01",
+      name: "HotelHGrand Hyderabad",
+      city: "Hyderabad",
+    },
+  };
+  const customerUser: AuthUser = {
+    id: 99,
+    full_name: "Guest User",
+    email: "guest@example.com",
+    phone: "9876543210",
+    role: "customer",
+    branch_id: null,
+    is_active: true,
+    created_at: null,
+  };
+  const missingBranchManagerUser: AuthUser = {
+    ...managerUser,
+    id: 3,
+    branch_id: null,
+    branch: undefined,
+  };
+
+  const makeViewProps = (
+    actor: AuthUser,
+    selectedBranchId: number | null,
+    overrides: Record<string, unknown> = {}
+  ) => {
+    const scope = resolveOperationsScope(actor, selectedBranchId);
+    const branchRooms =
+      scope.effectiveBranchId !== null
+        ? SAMPLE_ROOMS.filter((r) => r.branch_id === scope.effectiveBranchId)
+        : SAMPLE_ROOMS;
+    return {
+      user: actor,
+      scope,
+      branches: SAMPLE_BRANCHES,
+      branchesLoading: false,
+      branchesError: null,
+      onRetryBranches: () => {},
+      selectedBranchId,
+      onBranchChange: () => {},
+      kpiItems: [],
+      kpisLoading: false,
+      kpiWarning: null,
+      comparisonRows: [],
+      comparisonLoading: false,
+      comparisonError: null,
+      comparisonWarning: null,
+      onRetryComparison: () => {},
+      rooms: branchRooms,
+      roomSummary: summarizeRoomOperationalStatuses(branchRooms),
+      roomsLoading: false,
+      roomsError: null,
+      onRetryRooms: () => {},
+      busyRoomId: null,
+      roomStatusSuccess: null,
+      roomStatusError: null,
+      onUpdateRoomStatus: () => {},
+      onDismissRoomStatusSuccess: () => {},
+      onDismissRoomStatusError: () => {},
+      filters: EMPTY_BOOKING_FILTERS,
+      onFiltersChange: () => {},
+      onResetFilters: () => {},
+      onRefreshBookings: () => {},
+      dateRangeError: null,
+      bookingsData: null,
+      bookingsLoading: false,
+      bookingsError: null,
+      onRetryBookings: () => {},
+      onPageChange: () => {},
+      onSelectBooking: () => {},
+      onClearSelectedBooking: () => {},
+      onOpenCreateBooking: () => {},
+      onCloseCreateBooking: () => {},
+      onSubmitCreateBooking: () => {},
+      onRefreshDashboard: () => {},
+      refreshingAny: false,
+      ...overrides,
+    };
+  };
+
+  // 1. Owner sees Create Booking action and branch dropdown when createModalOpen = true
+  const ownerOpenHtml = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      null,
+      React.createElement(
+        OperationsDashboardView,
+        makeViewProps(ownerUser, null, { createModalOpen: true })
+      )
+    )
+  );
+  assert.match(ownerOpenHtml, /Create Booking/);
+  assert.match(ownerOpenHtml, /New Walk-In \/ Offline Booking/);
+  assert.match(ownerOpenHtml, /Select branch\.\.\./);
+  assert.match(ownerOpenHtml, /HotelHGrand Mumbai \(MUM-01/);
+
+  // Closed modal does not render dialog markup
+  const ownerClosedHtml = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      null,
+      React.createElement(
+        OperationsDashboardView,
+        makeViewProps(ownerUser, null, { createModalOpen: false })
+      )
+    )
+  );
+  assert.match(ownerClosedHtml, /Create Booking/);
+  assert.doesNotMatch(ownerClosedHtml, /New Walk-In \/ Offline Booking/);
+
+  // 2. Branch Manager sees Create Booking and fixed read-only assigned branch (no branch select)
+  const mgrOpenHtml = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      null,
+      React.createElement(
+        OperationsDashboardView,
+        makeViewProps(managerUser, 1, {
+          createModalOpen: true,
+          bookingCreateError: "Room 102 is no longer available.",
+        })
+      )
+    )
+  );
+  assert.match(mgrOpenHtml, /Create Booking/);
+  assert.match(mgrOpenHtml, /New Walk-In \/ Offline Booking/);
+  assert.match(mgrOpenHtml, /Locked to your assigned branch/);
+  assert.doesNotMatch(mgrOpenHtml, /Select branch\.\.\./);
+  assert.match(mgrOpenHtml, /Room 102 is no longer available/);
+
+  // 3. Customer and missing-branch manager NEVER see Create Booking or StaffBookingCreateModal
+  const custHtml = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      null,
+      React.createElement(
+        OperationsDashboardView,
+        makeViewProps(customerUser, null, { createModalOpen: true })
+      )
+    )
+  );
+  assert.doesNotMatch(custHtml, /Create Booking/);
+  assert.doesNotMatch(custHtml, /New Walk-In \/ Offline Booking/);
+
+  const missingBranchHtml = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      null,
+      React.createElement(
+        OperationsDashboardView,
+        makeViewProps(missingBranchManagerUser, null, { createModalOpen: true })
+      )
+    )
+  );
+  assert.doesNotMatch(missingBranchHtml, /Create Booking/);
+  assert.doesNotMatch(missingBranchHtml, /New Walk-In \/ Offline Booking/);
+
+  // 4. Selected newly created booking remains Pending in detail lifecycle & payment views
+  const newPendingBooking: StaffBooking = {
+    ...SAMPLE_BOOKING,
+    id: 777,
+    booking_reference: "HGR-NEW777",
+    booking_source: "walk_in",
+    status: "pending",
+    total_amount: 1800,
+  };
+  const selectedNewHtml = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      null,
+      React.createElement(
+        OperationsDashboardView,
+        makeViewProps(managerUser, 1, {
+          createModalOpen: false,
+          selectedBooking: newPendingBooking,
+          lifecycleSuccess: "Pending booking HGR-NEW777 created (₹1,800.00).",
+          bookingPayments: {
+            booking_id: 777,
+            booking_reference: "HGR-NEW777",
+            booking_status: "pending",
+            currency: "INR",
+            booking_total: 1800,
+            paid_amount: 0,
+            refunded_amount: 0,
+            outstanding_balance: 1800,
+            payments: [],
+          },
+        })
+      )
+    )
+  );
+  assert.match(selectedNewHtml, /HGR-NEW777/);
+  assert.match(selectedNewHtml, /Confirm Booking/);
+  assert.match(selectedNewHtml, /Pending booking HGR-NEW777 created/);
+});
+
+test("Stage 3D: executeCreateStaffBooking enforces shared lock, exact payload, pending-only creation, 409/error handling, and refresh synchronization", async () => {
+  const originalFetch = globalThis.fetch;
+  const store = new Map<string, string>();
+  (globalThis as unknown as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    },
+  };
+  setStoredTokens({ access_token: "mgr-token", refresh_token: "mgr-refresh" });
+
+  const requests: Array<{ url: string; method: string; body: Record<string, unknown> | null }> = [];
+  let mode:
+    | "create_ok"
+    | "conflict_409"
+    | "bad_400"
+    | "unauthorized_401"
+    | "forbidden_403"
+    | "not_found_404"
+    | "network_error" = "create_ok";
+
+  const createdServerBooking: StaffBooking = {
+    ...SAMPLE_BOOKING,
+    id: 777,
+    booking_reference: "HGR-NEW777",
+    user_id: 42,
+    branch_id: 1,
+    room_id: 11,
+    booking_type: "hourly",
+    booking_source: "walk_in",
+    status: "pending",
+    duration_units: 2,
+    unit_rate: 900,
+    total_amount: 1800,
+    special_requests: "Early arrival",
+  };
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.toString();
+    const method = init?.method ?? "GET";
+    const parsedBody =
+      typeof init?.body === "string" && init.body.length > 0
+        ? (JSON.parse(init.body) as Record<string, unknown>)
+        : null;
+    requests.push({ url, method, body: parsedBody });
+
+    if (mode === "network_error") {
+      throw new Error("Connection reset during booking creation");
+    }
+    if (mode === "conflict_409") {
+      return jsonResponse(
+        {
+          error: "room_unavailable",
+          message: "Room is already booked for an overlapping confirmed stay.",
+        },
+        409
+      );
+    }
+    if (mode === "bad_400") {
+      return jsonResponse(
+        {
+          error: "validation_error",
+          message: "guest_count cannot exceed room max_occupancy (2).",
+        },
+        400
+      );
+    }
+    if (mode === "unauthorized_401") {
+      return jsonResponse(
+        {
+          error: "unauthorized",
+          message: "Session expired.",
+        },
+        401
+      );
+    }
+    if (mode === "forbidden_403") {
+      return jsonResponse(
+        {
+          error: "forbidden",
+          message: "You do not have access to this branch.",
+        },
+        403
+      );
+    }
+    if (mode === "not_found_404") {
+      return jsonResponse(
+        {
+          error: "room_not_found",
+          message: "Room was not found.",
+        },
+        404
+      );
+    }
+
+    return jsonResponse(
+      {
+        message: "Booking created successfully.",
+        booking: createdServerBooking,
+      },
+      201
+    );
+  }) as typeof fetch;
+
+  try {
+    const scope = {
+      role: "branch_manager" as const,
+      isOwner: false,
+      isBranchManager: true,
+      canSelectBranch: false,
+      effectiveBranchId: 1,
+      missingAssignedBranch: false,
+    };
+
+    const sharedLockRef: { current: number | null } = { current: null };
+    let busyBookingId: number | null = null;
+    let isCreating = false;
+    let successMsg: string | null = null;
+    let errorMsg: string | null = null;
+    let modalErrMsg: string | null = null;
+    let reloads = 0;
+    let conflictInvalidations = 0;
+    let selectedCreated: StaffBooking | null = null;
+
+    const validPayload = {
+      user_id: 42,
+      branch_id: 1,
+      room_id: 11,
+      booking_type: "hourly" as const,
+      booking_source: "walk_in" as const,
+      check_in_at: "2026-12-05T04:30:00Z",
+      check_out_at: "2026-12-05T06:30:00Z",
+      guest_count: 2,
+      special_requests: "Early arrival",
+    };
+
+    // 1. Authorized creation + shared lock blocks duplicate create & concurrent lifecycle calls
+    const createPromise = executeCreateStaffBooking({
+      payload: validPayload,
+      scope,
+      busyBookingId,
+      isCreating,
+      inFlightRef: sharedLockRef,
+      setCreating: (v) => {
+        isCreating = v;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      setModalErrorMessage: (m) => {
+        modalErrMsg = m;
+      },
+      onAvailabilityConflict: () => {
+        conflictInvalidations += 1;
+      },
+      reloadData: () => {
+        reloads += 1;
+      },
+      onBookingCreated: (b) => {
+        selectedCreated = b;
+      },
+    });
+
+    const duplicateCreate = await executeCreateStaffBooking({
+      payload: validPayload,
+      scope,
+      busyBookingId,
+      isCreating,
+      inFlightRef: sharedLockRef,
+      setCreating: (v) => {
+        isCreating = v;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      setModalErrorMessage: (m) => {
+        modalErrMsg = m;
+      },
+      onAvailabilityConflict: () => {
+        conflictInvalidations += 1;
+      },
+      reloadData: () => {
+        reloads += 1;
+      },
+    });
+    assert.equal(duplicateCreate, null);
+
+    const concurrentPayment = await executeRecordPayment({
+      bookingId: 501,
+      payload: {
+        booking_id: 501,
+        amount: 500,
+        payment_method: "upi",
+      },
+      scope,
+      booking: SAMPLE_BOOKING,
+      busyBookingId,
+      inFlightRef: sharedLockRef,
+      setBusyBookingId: (id) => {
+        busyBookingId = id;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      reloadData: () => {
+        reloads += 1;
+      },
+    });
+    assert.equal(concurrentPayment, null);
+
+    const concurrentLifecycle = await executeBookingLifecycleAction({
+      bookingId: 501,
+      action: "confirm",
+      scope,
+      booking: SAMPLE_BOOKING,
+      busyBookingId,
+      inFlightRef: sharedLockRef,
+      setBusyBookingId: (id) => {
+        busyBookingId = id;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      reloadData: () => {
+        reloads += 1;
+      },
+    });
+    assert.equal(concurrentLifecycle, null);
+
+    const createRes = await createPromise;
+    assert.equal(createRes?.refreshed, true);
+    assert.equal(createRes?.booking.id, 777);
+    assert.equal(createRes?.booking.status, "pending");
+    assert.equal(selectedCreated?.id, 777);
+    assert.equal(selectedCreated?.status, "pending");
+    assert.equal(reloads, 1);
+    assert.equal(conflictInvalidations, 0);
+    assert.equal(isCreating, false);
+    assert.equal(sharedLockRef.current, null);
+    assert.equal(errorMsg, null);
+    assert.equal(modalErrMsg, null);
+    assert.match(successMsg ?? "", /Pending booking HGR-NEW777 created/i);
+
+    // Exact POST /api/bookings only — zero confirm, check-in, payment, or refund calls
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, "POST");
+    assert.match(requests[0].url, /\/api\/bookings$/);
+    assert.deepEqual(requests[0].body, validPayload);
+    assert.equal(
+      requests.some(
+        (r) =>
+          r.url.includes("/confirm") ||
+          r.url.includes("/check-in") ||
+          r.url.includes("/payments") ||
+          r.url.includes("/refund")
+      ),
+      false
+    );
+
+    // 2. HTTP 409 conflict invalidates modal availability, refreshes views, warns clearly, never auto-retries, and releases lock
+    mode = "conflict_409";
+    requests.length = 0;
+    selectedCreated = null;
+    reloads = 0;
+    conflictInvalidations = 0;
+    const conflictRes = await executeCreateStaffBooking({
+      payload: validPayload,
+      scope,
+      busyBookingId,
+      isCreating,
+      inFlightRef: sharedLockRef,
+      setCreating: (v) => {
+        isCreating = v;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      setModalErrorMessage: (m) => {
+        modalErrMsg = m;
+      },
+      onAvailabilityConflict: () => {
+        conflictInvalidations += 1;
+      },
+      reloadData: () => {
+        reloads += 1;
+      },
+      onBookingCreated: (b) => {
+        selectedCreated = b;
+      },
+    });
+    assert.equal(conflictRes, null);
+    assert.equal(requests.length, 1);
+    assert.equal(conflictInvalidations, 1);
+    assert.equal(reloads, 1);
+    assert.equal(selectedCreated, null);
+    assert.equal(successMsg, null);
+    assert.equal(isCreating, false);
+    assert.equal(sharedLockRef.current, null);
+    assert.match(modalErrMsg ?? "", /Room availability may have changed/i);
+
+    // 3. 400, 401, 403, 404, and network errors return null, keep onBookingCreated/conflict untouched, and release lock
+    for (const errMode of [
+      "bad_400",
+      "unauthorized_401",
+      "forbidden_403",
+      "not_found_404",
+      "network_error",
+    ] as const) {
+      mode = errMode;
+      selectedCreated = null;
+      const errRes = await executeCreateStaffBooking({
+        payload: validPayload,
+        scope,
+        busyBookingId,
+        isCreating,
+        inFlightRef: sharedLockRef,
+        setCreating: (v) => {
+          isCreating = v;
+        },
+        setSuccessMessage: (m) => {
+          successMsg = m;
+        },
+        setErrorMessage: (m) => {
+          errorMsg = m;
+        },
+        setModalErrorMessage: (m) => {
+          modalErrMsg = m;
+        },
+        onAvailabilityConflict: () => {
+          conflictInvalidations += 1;
+        },
+        reloadData: () => {},
+        onBookingCreated: (b) => {
+          selectedCreated = b;
+        },
+      });
+      assert.equal(errRes, null);
+      assert.equal(selectedCreated, null);
+      assert.equal(successMsg, null);
+      assert.equal(isCreating, false);
+      assert.equal(sharedLockRef.current, null);
+      assert.equal(conflictInvalidations, 1);
+      assert.ok(modalErrMsg);
+      if (errMode === "unauthorized_401") {
+        assert.match(modalErrMsg ?? "", /Session expired/i);
+      }
+    }
+
+    // 4. Refresh failure after 201 creation suppresses false success banner & passes created booking
+    mode = "create_ok";
+    selectedCreated = null;
+    const refreshFailRes = await executeCreateStaffBooking({
+      payload: validPayload,
+      scope,
+      busyBookingId,
+      isCreating,
+      inFlightRef: sharedLockRef,
+      setCreating: (v) => {
+        isCreating = v;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      setModalErrorMessage: (m) => {
+        modalErrMsg = m;
+      },
+      reloadData: async () => {
+        throw new Error("Dashboard refresh timed out");
+      },
+      onBookingCreated: (b) => {
+        selectedCreated = b;
+      },
+    });
+    assert.equal(refreshFailRes?.refreshed, false);
+    assert.equal(refreshFailRes?.booking.id, 777);
+    assert.equal(selectedCreated?.id, 777);
+    assert.equal(successMsg, null);
+    assert.match(errorMsg ?? "", /refreshing live dashboard data failed/i);
+    assert.equal(isCreating, false);
+    assert.equal(sharedLockRef.current, null);
+
+    // 5. Cross-branch or missing branch_id manager payload blocked locally without calling fetch
+    requests.length = 0;
+    const crossBranchCreate = await executeCreateStaffBooking({
+      payload: { ...validPayload, branch_id: 2 },
+      scope,
+      busyBookingId,
+      isCreating,
+      inFlightRef: sharedLockRef,
+      setCreating: (v) => {
+        isCreating = v;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      setModalErrorMessage: (m) => {
+        modalErrMsg = m;
+      },
+      reloadData: () => {},
+    });
+    assert.equal(crossBranchCreate, null);
+    assert.equal(requests.length, 0);
+    assert.match(modalErrMsg ?? "", /assigned branch/i);
+
+    modalErrMsg = null;
+    const missingBranchIdCreate = await executeCreateStaffBooking({
+      payload: { ...validPayload, branch_id: undefined },
+      scope,
+      busyBookingId,
+      isCreating,
+      inFlightRef: sharedLockRef,
+      setCreating: (v) => {
+        isCreating = v;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      setModalErrorMessage: (m) => {
+        modalErrMsg = m;
+      },
+      reloadData: () => {},
+    });
+    assert.equal(missingBranchIdCreate, null);
+    assert.equal(requests.length, 0);
+    assert.match(modalErrMsg ?? "", /assigned branch/i);
+
+    // 6. Payment recording in flight blocks concurrent booking creation through shared lock
+    let paymentFetchReached = false;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      requests.push({ url, method, body: null });
+      if (url.includes("/api/payments")) {
+        paymentFetchReached = true;
+        return jsonResponse(
+          {
+            payment: {
+              id: 9001,
+              booking_id: 501,
+              branch_id: 1,
+              user_id: 90,
+              amount: 500,
+              currency: "INR",
+              payment_method: "upi",
+              status: "completed",
+              refunded_amount: 0,
+              transaction_reference: null,
+              notes: null,
+              paid_at: "2026-12-03T07:00:00Z",
+              refunded_at: null,
+              created_at: "2026-12-03T07:00:00Z",
+            } satisfies PaymentRecord,
+          },
+          201
+        );
+      }
+      return jsonResponse({ error: "unexpected", message: url }, 500);
+    }) as typeof fetch;
+
+    requests.length = 0;
+    const paymentPromise = executeRecordPayment({
+      bookingId: 501,
+      payload: {
+        booking_id: 501,
+        amount: 500,
+        payment_method: "upi",
+      },
+      scope,
+      booking: SAMPLE_BOOKING,
+      busyBookingId,
+      inFlightRef: sharedLockRef,
+      setBusyBookingId: (id) => {
+        busyBookingId = id;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      reloadData: () => {},
+    });
+
+    assert.equal(sharedLockRef.current, 501);
+    const blockedCreateDuringPayment = await executeCreateStaffBooking({
+      payload: validPayload,
+      scope,
+      busyBookingId,
+      isCreating,
+      inFlightRef: sharedLockRef,
+      setCreating: (v) => {
+        isCreating = v;
+      },
+      setSuccessMessage: (m) => {
+        successMsg = m;
+      },
+      setErrorMessage: (m) => {
+        errorMsg = m;
+      },
+      setModalErrorMessage: (m) => {
+        modalErrMsg = m;
+      },
+      reloadData: () => {},
+    });
+    assert.equal(blockedCreateDuringPayment, null);
+
+    const paymentResult = await paymentPromise;
+    assert.equal(paymentFetchReached, true);
+    assert.equal(paymentResult?.id, 9001);
+    assert.equal(requests.length, 1);
+    assert.equal(requests.some((r) => r.url.endsWith("/api/bookings")), false);
+    assert.equal(sharedLockRef.current, null);
+  } finally {
+    clearStoredTokens();
+    globalThis.fetch = originalFetch;
+    delete (globalThis as unknown as { window?: unknown }).window;
+  }
+});
+
+test("Stage 3D.1: awaitTrackedReloadTasks awaits all tasks cleanly and aggregates rejections without unhandled rejections", async () => {
+  const completionOrder: string[] = [];
+
+  await awaitTrackedReloadTasks([
+    {
+      label: "Unable to refresh booking list",
+      promise: new Promise((resolve) => {
+        setTimeout(() => {
+          completionOrder.push("bookings");
+          resolve();
+        }, 25);
+      }),
+    },
+    {
+      label: "Unable to refresh live room data",
+      promise: Promise.resolve().then(() => {
+        completionOrder.push("rooms");
+      }),
+    },
+  ]);
+
+  assert.deepEqual(completionOrder.sort(), ["bookings", "rooms"]);
+
+  // Partial / multi-failure settles all slower promises and aggregates errors into one Error
+  let slowSettled = false;
+  await assert.rejects(
+    awaitTrackedReloadTasks([
+      {
+        label: "Unable to refresh booking list",
+        promise: Promise.reject(new Error("Request timed out")),
+      },
+      {
+        label: "Unable to refresh live room data",
+        promise: new Promise((_, reject) => {
+          setTimeout(() => {
+            slowSettled = true;
+            reject(new Error("Database offline"));
+          }, 20);
+        }),
+      },
+    ]),
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.match(err.message, /Unable to refresh booking list: Request timed out/);
+      assert.match(err.message, /Unable to refresh live room data: Database offline/);
+      return true;
+    }
+  );
+  assert.equal(slowSettled, true);
 });

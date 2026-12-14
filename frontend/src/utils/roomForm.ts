@@ -3,10 +3,13 @@ import type {
   AuthUser,
   CreateRoomPayload,
   PublicBranch,
+  RoomCategory,
+  RoomCategoryPayload,
   RoomStatus,
   StaffRoom,
   UpdateRoomPayload,
 } from "../types/api";
+import { formatOptionalInr } from "./format";
 
 export const PRESET_AMENITIES = [
   "Wi-Fi",
@@ -344,4 +347,97 @@ export function formatRuleSourceLabel(
     return customLabel;
   }
   return categoryName ? `Inherited from ${categoryName} Category` : "Inherited from Category";
+}
+
+export function formatCategoryRateOptionLabel(
+  cat: Pick<RoomCategory, "name" | "base_hourly_rate" | "base_full_day_rate">
+): string {
+  if (cat.base_hourly_rate === null && cat.base_full_day_rate === null) {
+    return `${cat.name} (Price not configured)`;
+  }
+  const hourlyText =
+    cat.base_hourly_rate !== null
+      ? `${formatOptionalInr(cat.base_hourly_rate)}/hr`
+      : "Hourly: Not set";
+  const fullDayText =
+    cat.base_full_day_rate !== null
+      ? `${formatOptionalInr(cat.base_full_day_rate)}/day`
+      : "Full-day: Not set";
+  return `${cat.name} (${hourlyText} · ${fullDayText})`;
+}
+
+export interface CategoryFormInput {
+  isEdit: boolean;
+  isOwner: boolean;
+  branchId: string;
+  name: string;
+  description: string;
+  baseHourlyRate: string;
+  baseFullDayRate: string;
+  minBookingHours: string;
+  maxOccupancy: string;
+  isActive: boolean;
+}
+
+export type BuildCategoryPayloadResult =
+  | { ok: true; payload: RoomCategoryPayload }
+  | { ok: false; error: string };
+
+export function validateAndBuildCategoryPayload(
+  input: CategoryFormInput
+): BuildCategoryPayloadResult {
+  const cleanedName = input.name.trim();
+  if (!cleanedName) {
+    return { ok: false, error: "Category name is required." };
+  }
+
+  const hourlyResult = parseOptionalCurrencyInput(input.baseHourlyRate, "Base hourly rate");
+  if (!hourlyResult.ok) {
+    return { ok: false, error: hourlyResult.error };
+  }
+
+  const fullDayResult = parseOptionalCurrencyInput(input.baseFullDayRate, "Base full-day rate");
+  if (!fullDayResult.ok) {
+    return { ok: false, error: fullDayResult.error };
+  }
+
+  const minHoursResult = parseOptionalIntInput(
+    input.minBookingHours,
+    "Minimum booking hours",
+    1,
+    INT32_MAX
+  );
+  if (!minHoursResult.ok || minHoursResult.value === null) {
+    return { ok: false, error: "Minimum booking hours must be a whole number of at least 1." };
+  }
+
+  const maxOccResult = parseOptionalIntInput(
+    input.maxOccupancy,
+    "Maximum occupancy",
+    1,
+    INT32_MAX
+  );
+  if (!maxOccResult.ok || maxOccResult.value === null) {
+    return { ok: false, error: "Maximum occupancy must be a whole number of at least 1." };
+  }
+
+  const payload: RoomCategoryPayload = {
+    name: cleanedName,
+    description: input.description.trim() ? input.description.trim() : null,
+    base_hourly_rate: hourlyResult.value,
+    base_full_day_rate: fullDayResult.value,
+    min_booking_hours: minHoursResult.value,
+    max_occupancy: maxOccResult.value,
+    is_active: input.isActive,
+  };
+
+  if (!input.isEdit && input.isOwner) {
+    const parsedBranch = Number(input.branchId);
+    if (!Number.isInteger(parsedBranch) || parsedBranch < 1) {
+      return { ok: false, error: "Please select a branch." };
+    }
+    payload.branch_id = parsedBranch;
+  }
+
+  return { ok: true, payload };
 }

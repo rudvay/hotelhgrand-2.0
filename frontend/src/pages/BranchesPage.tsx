@@ -14,11 +14,12 @@ function matchesBranchQuery(branch: PublicBranch, normalizedQuery: string): bool
   const haystack = [
     branch.name,
     branch.code,
-    branch.address,
+    branch.address ?? "",
     branch.city,
     branch.state ?? "",
     branch.country,
     branch.postal_code ?? "",
+    branch.phone ?? "",
   ]
     .join(" ")
     .toLowerCase();
@@ -46,18 +47,25 @@ export function BranchesPage() {
   const totalCount = branches?.length ?? 0;
 
   return (
-    <section className="section">
-      <div className="container">
-        <div className="section-header">
-          <span className="eyebrow">Branch Discovery</span>
-          <h1>HotelHGrand Properties</h1>
-          <p style={{ maxWidth: "64ch" }}>
-            Search active HotelHGrand locations by branch name, city, state, or address and
-            explore published room categories at each property.
-          </p>
+    <>
+      <section className="page-hero-band">
+        <div className="container">
+          <div className="section-header" style={{ marginBottom: 0 }}>
+            <span className="eyebrow" style={{ color: "var(--color-accent-on-dark)" }}>
+              Branch Discovery
+            </span>
+            <h1>HotelHGrand Properties</h1>
+            <p>
+              Search active HotelHGrand locations across Hyderabad, connect directly via Call or
+              WhatsApp, view Google Maps directions, and explore published room categories.
+            </p>
+          </div>
         </div>
+      </section>
 
-        {loading ? <LoadingState label="Loading active branches..." /> : null}
+      <section className="section">
+        <div className="container">
+          {loading ? <LoadingState label="Loading active branches..." /> : null}
 
         {!loading && error ? (
           <ErrorState title="Unable to load branches" message={error} onRetry={reload} />
@@ -84,7 +92,7 @@ export function BranchesPage() {
                     id="branch-search-input"
                     type="text"
                     className="input search-input-control"
-                    placeholder="Try Hyderabad, Bengaluru, Chennai, or branch code..."
+                    placeholder="Try Hastinapuram, Panjagutta, Hayathnagar, LB Nagar..."
                     value={searchQuery}
                     onChange={(event) => setSearchQuery(event.target.value)}
                     aria-describedby="branch-results-count"
@@ -132,7 +140,8 @@ export function BranchesPage() {
             )}
           </>
         ) : null}
-      </div>
-    </section>
+        </div>
+      </section>
+    </>
   );
 }

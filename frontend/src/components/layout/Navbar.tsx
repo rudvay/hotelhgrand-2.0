@@ -1,42 +1,70 @@
-import { LogIn, LogOut, Menu, Moon, Sun, X } from "lucide-react";
+import { ArrowRight, LogOut, Menu, Moon, Sun, X } from "lucide-react";
 import { useState } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
-import { useTheme } from "../../context/ThemeContext";
+import { useTheme, type ThemeMode } from "../../context/ThemeContext";
+import type { AuthUser } from "../../types/api";
 import { Button, ButtonLink } from "../common/Button";
 
-const PUBLIC_NAV_ITEMS = [
+export const PUBLIC_NAV_ITEMS = [
   { to: "/", label: "Home", end: true },
   { to: "/branches", label: "Branches", end: false },
-  { to: "/rooms", label: "Rooms", end: false },
+  { to: "/categories", label: "Room Categories", end: false },
 ];
 
-const STAFF_NAV_ITEMS = [
+export const STAFF_NAV_ITEMS = [
   { to: "/manage/operations", label: "Operations", end: false },
   { to: "/manage/rooms", label: "Manage Rooms", end: false },
 ];
 
-export function Navbar() {
-  const { theme, toggleTheme } = useTheme();
-  const { user, isStaff, logout } = useAuth();
-  const navigate = useNavigate();
-  const [mobileOpen, setMobileOpen] = useState(false);
+export const OWNER_NAV_ITEMS = [
+  { to: "/manage/branches", label: "Manage Branches", end: false },
+  { to: "/manage/staff", label: "Staff Management", end: false },
+  { to: "/manage/expenses", label: "Expense Management", end: false },
+  { to: "/manage/settings", label: "Account Settings", end: false },
+];
 
-  const navItems = isStaff ? [...PUBLIC_NAV_ITEMS, ...STAFF_NAV_ITEMS] : PUBLIC_NAV_ITEMS;
+export function getNavItemsForRole(isStaff: boolean, isOwner = false) {
+  if (!isStaff) {
+    return PUBLIC_NAV_ITEMS;
+  }
+  return isOwner
+    ? [...PUBLIC_NAV_ITEMS, ...STAFF_NAV_ITEMS, ...OWNER_NAV_ITEMS]
+    : [...PUBLIC_NAV_ITEMS, ...STAFF_NAV_ITEMS];
+}
 
+export interface NavbarViewProps {
+  theme: ThemeMode;
+  user: AuthUser | null;
+  isStaff: boolean;
+  isOwner?: boolean;
+  mobileOpen: boolean;
+  onToggleTheme: () => void;
+  onToggleMobile: () => void;
+  onCloseMobile: () => void;
+  onLogout: () => void;
+}
+
+export function NavbarView({
+  theme,
+  user,
+  isStaff,
+  isOwner,
+  mobileOpen,
+  onToggleTheme,
+  onToggleMobile,
+  onCloseMobile,
+  onLogout,
+}: NavbarViewProps) {
+  const resolvedIsOwner = isOwner ?? user?.role === "owner";
+  const navItems = getNavItemsForRole(isStaff, resolvedIsOwner);
   const linkClass = ({ isActive }: { isActive: boolean }) =>
     isActive ? "nav-link nav-link-active" : "nav-link";
-
-  const handleLogout = async () => {
-    setMobileOpen(false);
-    await logout();
-    navigate("/", { replace: true });
-  };
 
   return (
     <header className="site-header">
       <div className="container site-header-inner">
-        <Link to="/" className="brand-mark" onClick={() => setMobileOpen(false)}>
+        <Link to="/" className="brand-mark" onClick={onCloseMobile}>
           <span className="brand-crest" aria-hidden="true">
             HG
           </span>
@@ -54,31 +82,37 @@ export function Navbar() {
         </nav>
 
         <div className="header-actions">
-          {user ? (
+          {!isStaff ? (
+            <ButtonLink
+              to="/categories"
+              variant="gold"
+              size="sm"
+              className="header-cta-desktop"
+              onClick={onCloseMobile}
+            >
+              Book Your Stay
+              <ArrowRight size={14} aria-hidden="true" />
+            </ButtonLink>
+          ) : null}
+
+          {user && isStaff ? (
             <div className="header-user-controls">
               <span className="badge badge-gold header-role-badge">
                 {user.role === "owner"
-                  ? "Owner"
-                  : user.role === "branch_manager"
-                    ? `Manager${user.branch?.code ? ` · ${user.branch.code}` : ""}`
-                    : "Customer"}
+                  ? `Owner · ${user.full_name}`
+                  : `Manager${user.branch?.code ? ` · ${user.branch.code}` : ""}`}
               </span>
-              <Button variant="ghost" size="sm" onClick={handleLogout} aria-label="Sign out">
+              <Button variant="ghost" size="sm" onClick={onLogout} aria-label="Sign out">
                 <LogOut size={15} aria-hidden="true" />
                 <span className="hide-sm-label">Sign out</span>
               </Button>
             </div>
-          ) : (
-            <ButtonLink to="/login" variant="secondary" size="sm" className="header-signin-btn">
-              <LogIn size={15} aria-hidden="true" />
-              <span>Staff Sign In</span>
-            </ButtonLink>
-          )}
+          ) : null}
 
           <button
             type="button"
             className="icon-btn"
-            onClick={toggleTheme}
+            onClick={onToggleTheme}
             aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
             title={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
           >
@@ -88,7 +122,7 @@ export function Navbar() {
           <button
             type="button"
             className="icon-btn mobile-menu-toggle"
-            onClick={() => setMobileOpen((prev) => !prev)}
+            onClick={onToggleMobile}
             aria-expanded={mobileOpen}
             aria-controls="mobile-navigation"
             aria-label={mobileOpen ? "Close navigation menu" : "Open navigation menu"}
@@ -106,31 +140,56 @@ export function Navbar() {
               to={item.to}
               end={item.end}
               className={linkClass}
-              onClick={() => setMobileOpen(false)}
+              onClick={onCloseMobile}
             >
               {item.label}
             </NavLink>
           ))}
-          <div className="mobile-nav-auth-row">
-            {user ? (
-              <Button variant="secondary" size="sm" onClick={handleLogout}>
+          {!isStaff ? (
+            <div className="mobile-nav-auth-row">
+              <ButtonLink to="/categories" variant="gold" size="sm" onClick={onCloseMobile}>
+                Book Your Stay
+                <ArrowRight size={14} aria-hidden="true" />
+              </ButtonLink>
+            </div>
+          ) : null}
+          {user && isStaff ? (
+            <div className="mobile-nav-auth-row">
+              <Button variant="secondary" size="sm" onClick={onLogout}>
                 <LogOut size={15} aria-hidden="true" />
                 Sign out ({user.full_name})
               </Button>
-            ) : (
-              <ButtonLink
-                to="/login"
-                variant="primary"
-                size="sm"
-                onClick={() => setMobileOpen(false)}
-              >
-                <LogIn size={15} aria-hidden="true" />
-                Staff Sign In
-              </ButtonLink>
-            )}
-          </div>
+            </div>
+          ) : null}
         </nav>
       ) : null}
     </header>
+  );
+}
+
+export function Navbar() {
+  const { theme, toggleTheme } = useTheme();
+  const { user, isStaff, logout } = useAuth();
+  const navigate = useNavigate();
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  const handleLogout = async () => {
+    setMobileOpen(false);
+    await logout();
+    navigate("/", { replace: true });
+  };
+
+  return (
+    <NavbarView
+      theme={theme}
+      user={user}
+      isStaff={isStaff}
+      isOwner={user?.role === "owner"}
+      mobileOpen={mobileOpen}
+      onToggleTheme={toggleTheme}
+      onToggleMobile={() => setMobileOpen((prev) => !prev)}
+      onCloseMobile={() => setMobileOpen(false)}
+      onLogout={handleLogout}
+    />
   );
 }

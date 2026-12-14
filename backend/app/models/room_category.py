@@ -13,11 +13,11 @@ class RoomCategory(TimestampMixin, db.Model):
     __table_args__ = (
         UniqueConstraint("branch_id", "name", name="uq_room_category_branch_name"),
         CheckConstraint(
-            "base_hourly_rate >= 0",
+            "base_hourly_rate IS NULL OR base_hourly_rate >= 0",
             name="ck_room_categories_hourly_rate_non_negative",
         ),
         CheckConstraint(
-            "base_full_day_rate >= 0",
+            "base_full_day_rate IS NULL OR base_full_day_rate >= 0",
             name="ck_room_categories_full_day_rate_non_negative",
         ),
         CheckConstraint(
@@ -38,8 +38,8 @@ class RoomCategory(TimestampMixin, db.Model):
     )
     name = db.Column(db.String(100), nullable=False)
     description = db.Column(db.Text, nullable=True)
-    base_hourly_rate = db.Column(db.Numeric(10, 2), nullable=False)
-    base_full_day_rate = db.Column(db.Numeric(10, 2), nullable=False)
+    base_hourly_rate = db.Column(db.Numeric(10, 2), nullable=True)
+    base_full_day_rate = db.Column(db.Numeric(10, 2), nullable=True)
     max_occupancy = db.Column(db.Integer, nullable=False, default=2, server_default=text("2"))
     min_booking_hours = db.Column(db.Integer, nullable=False, default=1, server_default=text("1"))
     is_active = db.Column(db.Boolean, nullable=False, default=True, server_default=text("1"))
@@ -61,9 +61,9 @@ class RoomCategory(TimestampMixin, db.Model):
         """Validate room category attributes before persistence."""
         if not self.name or not str(self.name).strip():
             raise ValueError("RoomCategory 'name' cannot be empty.")
-        if self.base_hourly_rate is None or Decimal(str(self.base_hourly_rate)) < 0:
+        if self.base_hourly_rate is not None and Decimal(str(self.base_hourly_rate)) < 0:
             raise ValueError("RoomCategory 'base_hourly_rate' must be >= 0.")
-        if self.base_full_day_rate is None or Decimal(str(self.base_full_day_rate)) < 0:
+        if self.base_full_day_rate is not None and Decimal(str(self.base_full_day_rate)) < 0:
             raise ValueError("RoomCategory 'base_full_day_rate' must be >= 0.")
         max_occ = self.max_occupancy if self.max_occupancy is not None else 2
         if max_occ < 1:

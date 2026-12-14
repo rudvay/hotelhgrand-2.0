@@ -473,6 +473,99 @@ class TestRoomCategoriesAPI(unittest.TestCase):
         )
         self.assertEqual(mgr_hist.status_code, 403)
 
+    def test_nullable_category_rates_create_update_serialize_and_negative_rejection(self):
+        # 1. Both rates omitted
+        omitted = self.client.post(
+            "/api/room-categories",
+            headers=self._auth(self.owner_token),
+            json={"branch_id": self.branch_hyd.id, "name": "Unpriced Standard"},
+        )
+        self.assertEqual(omitted.status_code, 201)
+        omitted_cat = omitted.get_json()["room_category"]
+        self.assertIsNone(omitted_cat["base_hourly_rate"])
+        self.assertIsNone(omitted_cat["base_full_day_rate"])
+
+        # 2. Both rates explicitly null
+        explicit_null = self.client.post(
+            "/api/room-categories",
+            headers=self._auth(self.hyd_token),
+            json={
+                "name": "Explicit Null Standard",
+                "base_hourly_rate": None,
+                "base_full_day_rate": None,
+            },
+        )
+        self.assertEqual(explicit_null.status_code, 201)
+        self.assertIsNone(explicit_null.get_json()["room_category"]["base_hourly_rate"])
+        self.assertIsNone(explicit_null.get_json()["room_category"]["base_full_day_rate"])
+
+        # 3. Only one rate configured
+        hourly_only = self.client.post(
+            "/api/room-categories",
+            headers=self._auth(self.hyd_token),
+            json={
+                "name": "Hourly Only",
+                "base_hourly_rate": "450.00",
+                "base_full_day_rate": None,
+            },
+        )
+        self.assertEqual(hourly_only.status_code, 201)
+        self.assertEqual(hourly_only.get_json()["room_category"]["base_hourly_rate"], 450.0)
+        self.assertIsNone(hourly_only.get_json()["room_category"]["base_full_day_rate"])
+
+        full_day_only = self.client.post(
+            "/api/room-categories",
+            headers=self._auth(self.hyd_token),
+            json={
+                "name": "Full Day Only",
+                "base_full_day_rate": 3200,
+            },
+        )
+        self.assertEqual(full_day_only.status_code, 201)
+        fd_cat = full_day_only.get_json()["room_category"]
+        self.assertIsNone(fd_cat["base_hourly_rate"])
+        self.assertEqual(fd_cat["base_full_day_rate"], 3200.0)
+
+        # 4. Update can set rates and clear them back to null without affecting negative guards
+        set_both = self.client.put(
+            f"/api/room-categories/{omitted_cat['id']}",
+            headers=self._auth(self.hyd_token),
+            json={"base_hourly_rate": 600, "base_full_day_rate": 3600},
+        )
+        self.assertEqual(set_both.status_code, 200)
+        self.assertEqual(set_both.get_json()["room_category"]["base_hourly_rate"], 600.0)
+        self.assertEqual(set_both.get_json()["room_category"]["base_full_day_rate"], 3600.0)
+
+        clear_both = self.client.put(
+            f"/api/room-categories/{omitted_cat['id']}",
+            headers=self._auth(self.hyd_token),
+            json={"base_hourly_rate": None, "base_full_day_rate": ""},
+        )
+        self.assertEqual(clear_both.status_code, 200)
+        self.assertIsNone(clear_both.get_json()["room_category"]["base_hourly_rate"])
+        self.assertIsNone(clear_both.get_json()["room_category"]["base_full_day_rate"])
+
+        # 5. Negative or non-numeric rates are still rejected even when other rate is None
+        for bad_payload in (
+            {"branch_id": self.branch_hyd.id, "name": "NegHr", "base_hourly_rate": -1},
+            {"branch_id": self.branch_hyd.id, "name": "NegFd", "base_full_day_rate": "-0.01"},
+        ):
+            bad_resp = self.client.post(
+                "/api/room-categories",
+                headers=self._auth(self.owner_token),
+                json=bad_payload,
+            )
+            self.assertEqual(bad_resp.status_code, 400)
+
+        self.assertEqual(
+            self.client.put(
+                f"/api/room-categories/{omitted_cat['id']}",
+                headers=self._auth(self.hyd_token),
+                json={"base_hourly_rate": -5},
+            ).status_code,
+            400,
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

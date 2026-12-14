@@ -1,6 +1,5 @@
 import { ShieldAlert } from "lucide-react";
 import type { ReactNode } from "react";
-import { Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import type { UserRole } from "../../types/api";
 import { evaluateRouteAccess } from "../../utils/access";
@@ -15,7 +14,6 @@ export function ProtectedRoute({
   children: ReactNode;
 }) {
   const { user, loading } = useAuth();
-  const location = useLocation();
   const decision = evaluateRouteAccess(user, loading, allowedRoles);
 
   if (decision === "loading") {
@@ -28,17 +26,9 @@ export function ProtectedRoute({
     );
   }
 
-  if (decision === "unauthenticated") {
-    return (
-      <Navigate
-        to="/login"
-        replace
-        state={{ from: `${location.pathname}${location.search}` }}
-      />
-    );
-  }
-
-  if (decision === "forbidden") {
+  if (decision === "unauthenticated" || decision === "forbidden") {
+    const isOwnerOnlyRoute =
+      allowedRoles.length === 1 && allowedRoles[0] === "owner";
     return (
       <section className="section">
         <div className="container">
@@ -48,13 +38,22 @@ export function ProtectedRoute({
             </div>
             <h1>Access Restricted</h1>
             <p style={{ maxWidth: "54ch" }}>
-              Internal hotel operations and room management are restricted to HotelHGrand Owners and
-              Branch Managers. Your current account ({user?.role}) does not have permission to view
-              this workspace.
+              {decision === "forbidden"
+                ? isOwnerOnlyRoute
+                  ? `Staff and Branch Manager administration is restricted to authorized HotelHGrand Owner accounts. Your current account (${user?.role}) does not have permission to view this workspace.`
+                  : `Internal hotel operations and room management are restricted to authorized management personnel. Your current account (${user?.role}) does not have permission to view this workspace.`
+                : isOwnerOnlyRoute
+                  ? "Staff and Branch Manager administration is restricted to authorized HotelHGrand Owner personnel."
+                  : "Internal hotel operations and room management are restricted to authorized HotelHGrand personnel."}
             </p>
-            <ButtonLink to="/rooms" variant="primary">
-              Browse Customer Room Catalog
-            </ButtonLink>
+            <div style={{ display: "flex", gap: "12px", flexWrap: "wrap", justifyContent: "center" }}>
+              <ButtonLink to="/rooms" variant="primary">
+                Browse Public Rooms
+              </ButtonLink>
+              <ButtonLink to="/" variant="secondary">
+                Return Home
+              </ButtonLink>
+            </div>
           </div>
         </div>
       </section>

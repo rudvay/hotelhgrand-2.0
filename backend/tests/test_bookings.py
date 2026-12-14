@@ -15,7 +15,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 from app import create_app
 from app.extensions import db
-from app.models import Branch, Room, RoomCategory, User
+from app.models import Booking, Branch, Room, RoomCategory, User
 from app.services import availability as avail_svc
 
 
@@ -600,16 +600,20 @@ class TestBookingsAPI(unittest.TestCase):
         self.assertEqual(keep_price.get_json()["booking"]["unit_rate"], 750.0)
         self.assertEqual(keep_price.get_json()["booking"]["total_amount"], 1500.0)
 
-        # Changing duration recalculates snapshot using current category rate (3 * 1000 = 3000)
+        # Attempting to change duration via check_out_at is rejected (400 operation_not_supported) and preserves snapshot
         recalc = self.client.put(
             f"/api/bookings/{booking_id}",
             headers=self._auth(self.cust1_tok),
             json={"check_out_at": (ci_now + timedelta(hours=3)).isoformat()},
         )
-        self.assertEqual(recalc.status_code, 200)
-        self.assertEqual(recalc.get_json()["booking"]["duration_units"], 3)
-        self.assertEqual(recalc.get_json()["booking"]["unit_rate"], 1000.0)
-        self.assertEqual(recalc.get_json()["booking"]["total_amount"], 3000.0)
+        self.assertEqual(recalc.status_code, 400)
+        self.assertEqual(recalc.get_json()["error"], "operation_not_supported")
+        after_rejected = self.client.get(
+            f"/api/bookings/{booking_id}", headers=self._auth(self.cust1_tok)
+        ).get_json()["booking"]
+        self.assertEqual(after_rejected["duration_units"], 2)
+        self.assertEqual(after_rejected["unit_rate"], 750.0)
+        self.assertEqual(after_rejected["total_amount"], 1500.0)
 
         # Cannot check-in directly from pending (409)
         self.assertEqual(
@@ -849,7 +853,7 @@ class TestBookingsAPI(unittest.TestCase):
             json={"check_out_at": (ci_1 + timedelta(days=2)).isoformat()},
         )
         self.assertEqual(over_put.status_code, 400)
-        self.assertEqual(over_put.get_json()["error"], "validation_error")
+        self.assertEqual(over_put.get_json()["error"], "operation_not_supported")
 
     def test_lifecycle_transition_races_self_exclusion_and_mysql_for_update_sql(self):
         """Verify sequential transition races, update self-exclusion, and MySQL FOR UPDATE SQL.
@@ -906,15 +910,14 @@ class TestBookingsAPI(unittest.TestCase):
             409,
         )
 
-        # Update confirmed booking extending to 3h excludes self and succeeds
-        self.assertEqual(
-            self.client.put(
-                f"/api/bookings/{b1}",
-                headers=self._auth(self.cust1_tok),
-                json={"check_out_at": (ci_1 + timedelta(hours=3)).isoformat()},
-            ).status_code,
-            200,
+        # Attempting to change duration on confirmed booking is rejected (400 operation_not_supported)
+        blocked_dur = self.client.put(
+            f"/api/bookings/{b1}",
+            headers=self._auth(self.cust1_tok),
+            json={"check_out_at": (ci_1 + timedelta(hours=3)).isoformat()},
         )
+        self.assertEqual(blocked_dur.status_code, 400)
+        self.assertEqual(blocked_dur.get_json()["error"], "operation_not_supported")
 
         # Cancel b1 -> subsequent check-in/no-show must fail 409 and room stays available
         self.assertEqual(
@@ -1301,43 +1304,26 @@ class TestBookingsAPI(unittest.TestCase):
         self.assertEqual(create_resp.status_code, 201)
         booking_id = create_resp.get_json()["booking"]["id"]
 
-        # Cannot extend while pending or confirmed
-        self.assertEqual(
-            self.client.patch(
-                f"/api/bookings/{booking_id}/extend",
-                headers=self._auth(self.hyd_tok),
-                json={"extend_hours": 1},
-            ).status_code,
-            409,
+        # Pending, confirmed, and checked-in extension requests are all disabled (400 operation_not_supported)
+        pending_ext = self.client.patch(
+            f"/api/bookings/{booking_id}/extend",
+            headers=self._auth(self.hyd_tok),
+            json={"extend_hours": 1},
         )
+        self.assertEqual(pending_ext.status_code, 400)
+        self.assertEqual(pending_ext.get_json()["error"], "operation_not_supported")
+
         self.assertEqual(
             self.client.patch(f"/api/bookings/{booking_id}/confirm", headers=self._auth(self.hyd_tok)).status_code,
             200,
         )
-        self.assertEqual(
-            self.client.patch(
-                f"/api/bookings/{booking_id}/extend",
-                headers=self._auth(self.hyd_tok),
-                json={"extend_hours": 1},
-            ).status_code,
-            409,
+        confirmed_ext = self.client.patch(
+            f"/api/bookings/{booking_id}/extend",
+            headers=self._auth(self.hyd_tok),
+            json={"extend_hours": 1},
         )
-
-        # Create a later confirmed booking starting at t4 (blocks extension past t4)
-        future_b = self.client.post(
-            "/api/bookings",
-            headers=self._auth(self.cust2_tok),
-            json={
-                "room_id": self.room_hyd_1.id,
-                "booking_type": "hourly",
-                "check_in_at": t4.isoformat(),
-                "check_out_at": t6.isoformat(),
-            },
-        ).get_json()["booking"]["id"]
-        self.assertEqual(
-            self.client.patch(f"/api/bookings/{future_b}/confirm", headers=self._auth(self.hyd_tok)).status_code,
-            200,
-        )
+        self.assertEqual(confirmed_ext.status_code, 400)
+        self.assertEqual(confirmed_ext.get_json()["error"], "operation_not_supported")
 
         # Check in booking_id and record partial cash payment of 1600.00
         self.assertEqual(
@@ -1356,7 +1342,8 @@ class TestBookingsAPI(unittest.TestCase):
         )
         self.assertEqual(pay_resp.status_code, 201)
 
-        # Customer and cross-branch manager denied (403)
+        # Unauthenticated (401), customer (403), cross-branch manager (403), missing (404) remain enforced
+        self.assertEqual(self.client.patch(f"/api/bookings/{booking_id}/extend").status_code, 401)
         self.assertEqual(
             self.client.patch(
                 f"/api/bookings/{booking_id}/extend",
@@ -1373,119 +1360,39 @@ class TestBookingsAPI(unittest.TestCase):
             ).status_code,
             403,
         )
-
-        # Shorter, equal, fractional, and mismatched duration fields rejected (400)
-        for bad_body in (
-            {},
-            {"check_out_at": t2.isoformat()},
-            {"check_out_at": (t0 + timedelta(hours=1)).isoformat()},
-            {"check_out_at": (t2 + timedelta(minutes=30)).isoformat()},
-            {"extend_hours": 0},
-            {"extend_days": 1},
-            {"check_out_at": (t2 + timedelta(hours=1)).isoformat(), "extend_hours": 1},
-        ):
-            self.assertEqual(
-                self.client.patch(
-                    f"/api/bookings/{booking_id}/extend",
-                    headers=self._auth(self.hyd_tok),
-                    json=bad_body,
-                ).status_code,
-                400,
-            )
-
-        # Extending into overlapping confirmed booking at t4..t6 rejected with 409
-        overlap_ext = self.client.patch(
-            f"/api/bookings/{booking_id}/extend",
-            headers=self._auth(self.hyd_tok),
-            json={"check_out_at": t5.isoformat()},
+        self.assertEqual(
+            self.client.patch(
+                "/api/bookings/999999/extend",
+                headers=self._auth(self.hyd_tok),
+                json={"extend_hours": 1},
+            ).status_code,
+            404,
         )
-        self.assertEqual(overlap_ext.status_code, 409)
 
-        # Verify strict Room -> Booking -> Payment lock ordering on valid extension (t2 -> t4)
-        call_order = []
-        orig_lock_rb = avail_svc.lock_room_and_booking
-        orig_overlap = avail_svc.has_overlapping_blocking_booking
-        orig_lock_pay = avail_svc.lock_booking_payments_for_update
-
-        def wrapped_rb(bid, rid):
-            call_order.append(("lock_room_and_booking", rid, bid))
-            return orig_lock_rb(bid, rid)
-
-        def wrapped_overlap(rid, ci, co, **kwargs):
-            call_order.append(("has_overlapping_blocking_booking", rid, kwargs.get("exclude_booking_id")))
-            return orig_overlap(rid, ci, co, **kwargs)
-
-        def wrapped_pay(bid):
-            call_order.append(("lock_booking_payments_for_update", bid))
-            return orig_lock_pay(bid)
-
-        with (
-            patch("app.routes.bookings.lock_room_and_booking", side_effect=wrapped_rb),
-            patch("app.routes.bookings.has_overlapping_blocking_booking", side_effect=wrapped_overlap),
-            patch("app.routes.bookings.lock_booking_payments_for_update", side_effect=wrapped_pay),
+        # All extension payloads on checked-in booking fail with 400 operation_not_supported and leave booking unchanged
+        for body in (
+            {},
+            {"extend_hours": 2},
+            {"check_out_at": t4.isoformat()},
+            {"new_check_out_at": t4.isoformat()},
+            {"extend_days": 1},
         ):
             ext_resp = self.client.patch(
                 f"/api/bookings/{booking_id}/extend",
                 headers=self._auth(self.hyd_tok),
-                json={"extend_hours": 2},
+                json=body,
             )
+            self.assertEqual(ext_resp.status_code, 400)
+            self.assertEqual(ext_resp.get_json()["error"], "operation_not_supported")
 
-        self.assertEqual(ext_resp.status_code, 200)
-        self.assertEqual(
-            call_order,
-            [
-                ("lock_room_and_booking", self.room_hyd_1.id, booking_id),
-                ("has_overlapping_blocking_booking", self.room_hyd_1.id, booking_id),
-                ("lock_booking_payments_for_update", booking_id),
-            ],
-        )
+        unchanged = self.client.get(
+            f"/api/bookings/{booking_id}", headers=self._auth(self.hyd_tok)
+        ).get_json()["booking"]
+        self.assertEqual(unchanged["duration_units"], 2)
+        self.assertEqual(unchanged["total_amount"], 1600.0)
+        self.assertEqual(datetime.fromisoformat(unchanged["check_out_at"]), t2)
 
-        ext_data = ext_resp.get_json()
-        self.assertEqual(ext_data["booking"]["duration_units"], 4)
-        self.assertEqual(ext_data["booking"]["unit_rate"], 800.0)
-        self.assertEqual(ext_data["booking"]["total_amount"], 3200.0)
-        self.assertEqual(
-            ext_data["financial_summary"],
-            {
-                "booking_id": booking_id,
-                "booking_reference": ext_data["booking"]["booking_reference"],
-                "booking_status": "checked_in",
-                "currency": "INR",
-                "booking_total": 3200.0,
-                "paid_amount": 1600.0,
-                "refunded_amount": 0.0,
-                "outstanding_balance": 1600.0,
-            },
-        )
-
-        # No payment was auto-created; existing payment preserved
-        payments_view = self.client.get(
-            f"/api/bookings/{booking_id}/payments",
-            headers=self._auth(self.hyd_tok),
-        ).get_json()
-        self.assertEqual(len(payments_view["payments"]), 1)
-        self.assertEqual(payments_view["outstanding_balance"], 1600.0)
-
-        # Staff can settle remaining balance via UPI
-        settle_resp = self.client.post(
-            "/api/payments",
-            headers=self._auth(self.hyd_tok),
-            json={
-                "booking_id": booking_id,
-                "amount": 1600.00,
-                "payment_method": "upi",
-                "status": "completed",
-            },
-        )
-        self.assertEqual(settle_resp.status_code, 201)
-        after_settle = self.client.get(
-            f"/api/bookings/{booking_id}/payments",
-            headers=self._auth(self.hyd_tok),
-        ).get_json()
-        self.assertEqual(after_settle["paid_amount"], 3200.0)
-        self.assertEqual(after_settle["outstanding_balance"], 0.0)
-
-        # Full-day booking extension using extend_days
+        # Full-day booking extension is also disabled (400 operation_not_supported)
         fd_ci = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
         fd_co = fd_ci + timedelta(days=1)
         fd_b = self.client.post(
@@ -1508,14 +1415,16 @@ class TestBookingsAPI(unittest.TestCase):
             headers=self._auth(self.blr_tok),
             json={"extend_days": 2},
         )
-        self.assertEqual(fd_ext.status_code, 200)
-        self.assertEqual(fd_ext.get_json()["booking"]["duration_units"], 3)
-        self.assertEqual(fd_ext.get_json()["booking"]["unit_rate"], 7000.0)
-        self.assertEqual(fd_ext.get_json()["booking"]["total_amount"], 21000.0)
+        self.assertEqual(fd_ext.status_code, 400)
+        self.assertEqual(fd_ext.get_json()["error"], "operation_not_supported")
+        fd_after = self.client.get(
+            f"/api/bookings/{fd_b}", headers=self._auth(self.blr_tok)
+        ).get_json()["booking"]
+        self.assertEqual(fd_after["duration_units"], 1)
+        self.assertEqual(fd_after["total_amount"], 7000.0)
 
     def test_extend_booking_preserves_original_rate_snapshot_and_currency_max(self):
-        # 1) Hourly snapshot preservation: create at 800/hr for 2h (total 1600),
-        #    raise room & category rates to 1000/hr, then extend by 2h -> total 3200 at 800/hr
+        # Verify disabled extension endpoint never mutates hourly/full-day rate snapshots or balances
         self.room_hyd_1.hourly_rate = Decimal("800.00")
         db.session.commit()
 
@@ -1535,8 +1444,6 @@ class TestBookingsAPI(unittest.TestCase):
         )
         self.assertEqual(h_resp.status_code, 201)
         h_id = h_resp.get_json()["booking"]["id"]
-        self.assertEqual(h_resp.get_json()["booking"]["unit_rate"], 800.0)
-        self.assertEqual(h_resp.get_json()["booking"]["total_amount"], 1600.0)
 
         self.assertEqual(
             self.client.patch(f"/api/bookings/{h_id}/confirm", headers=self._auth(self.hyd_tok)).status_code,
@@ -1547,133 +1454,24 @@ class TestBookingsAPI(unittest.TestCase):
             200,
         )
 
-        # Record an existing completed payment of 1000.00 before rate increase and extension
-        pay_resp = self.client.post(
-            "/api/payments",
-            headers=self._auth(self.hyd_tok),
-            json={
-                "booking_id": h_id,
-                "amount": 1000.00,
-                "payment_method": "cash",
-                "status": "completed",
-            },
-        )
-        self.assertEqual(pay_resp.status_code, 201)
-        pay_id = pay_resp.get_json()["payment"]["id"]
-
-        # Change both room override and category hourly rate to 1000.00 after booking/check-in
         self.room_hyd_1.hourly_rate = Decimal("1000.00")
         self.cat_hyd.base_hourly_rate = Decimal("1000.00")
         db.session.commit()
-
-        # Duration validation (fractional increment still rejected)
-        self.assertEqual(
-            self.client.patch(
-                f"/api/bookings/{h_id}/extend",
-                headers=self._auth(self.hyd_tok),
-                json={"check_out_at": (h_co + timedelta(minutes=15)).isoformat()},
-            ).status_code,
-            400,
-        )
 
         h_ext = self.client.patch(
             f"/api/bookings/{h_id}/extend",
             headers=self._auth(self.hyd_tok),
             json={"extend_hours": 2},
         )
-        self.assertEqual(h_ext.status_code, 200)
-        h_ext_data = h_ext.get_json()
-        self.assertEqual(h_ext_data["booking"]["unit_rate"], 800.0)
-        self.assertEqual(h_ext_data["booking"]["duration_units"], 4)
-        self.assertEqual(h_ext_data["booking"]["total_amount"], 3200.0)
-        self.assertEqual(h_ext_data["financial_summary"]["booking_total"], 3200.0)
-        self.assertEqual(h_ext_data["financial_summary"]["paid_amount"], 1000.0)
-        self.assertEqual(h_ext_data["financial_summary"]["outstanding_balance"], 2200.0)
+        self.assertEqual(h_ext.status_code, 400)
+        self.assertEqual(h_ext.get_json()["error"], "operation_not_supported")
 
-        # Confirm existing payment is preserved and no new payment was auto-created
-        h_payments = self.client.get(
-            f"/api/bookings/{h_id}/payments", headers=self._auth(self.hyd_tok)
-        ).get_json()
-        self.assertEqual([p["id"] for p in h_payments["payments"]], [pay_id])
-        self.assertEqual(h_payments["payments"][0]["amount"], 1000.0)
-        self.assertEqual(h_payments["outstanding_balance"], 2200.0)
-
-        # 2) Full-day snapshot preservation: create at 7000/day for 1d, raise category/room to 9500/day,
-        #    extend by 2d -> total 21000 at 7000/day
-        fd_ci = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
-        fd_co = fd_ci + timedelta(days=1)
-        fd_resp = self.client.post(
-            "/api/bookings",
-            headers=self._auth(self.blr_tok),
-            json={
-                "user_id": self.cust_2.id,
-                "room_id": self.room_blr_1.id,
-                "booking_type": "full_day",
-                "booking_source": "offline",
-                "check_in_at": fd_ci.isoformat(),
-                "check_out_at": fd_co.isoformat(),
-            },
-        )
-        self.assertEqual(fd_resp.status_code, 201)
-        fd_id = fd_resp.get_json()["booking"]["id"]
-        self.client.patch(f"/api/bookings/{fd_id}/confirm", headers=self._auth(self.blr_tok))
-        self.client.patch(f"/api/bookings/{fd_id}/check-in", headers=self._auth(self.blr_tok))
-
-        self.cat_blr.base_full_day_rate = Decimal("9500.00")
-        self.room_blr_1.full_day_rate = Decimal("9500.00")
-        db.session.commit()
-
-        fd_ext = self.client.patch(
-            f"/api/bookings/{fd_id}/extend",
-            headers=self._auth(self.blr_tok),
-            json={"extend_days": 2},
-        )
-        self.assertEqual(fd_ext.status_code, 200)
-        fd_ext_data = fd_ext.get_json()
-        self.assertEqual(fd_ext_data["booking"]["unit_rate"], 7000.0)
-        self.assertEqual(fd_ext_data["booking"]["duration_units"], 3)
-        self.assertEqual(fd_ext_data["booking"]["total_amount"], 21000.0)
-        self.assertEqual(fd_ext_data["financial_summary"]["outstanding_balance"], 21000.0)
-
-        # 3) MAX_CURRENCY_AMOUNT enforcement during extension
-        # Check out fd_id -> clean -> available, then create high-rate booking at 50000000.00/day
-        self.client.patch(f"/api/bookings/{fd_id}/check-out", headers=self._auth(self.blr_tok))
-        self.client.patch(
-            f"/api/rooms/{self.room_blr_1.id}/status",
-            headers=self._auth(self.blr_tok),
-            json={"status": "available"},
-        )
-        self.room_blr_1.full_day_rate = Decimal("50000000.00")
-        db.session.commit()
-
-        max_ci = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
-        max_co = max_ci + timedelta(days=1)
-        max_b = self.client.post(
-            "/api/bookings",
-            headers=self._auth(self.blr_tok),
-            json={
-                "user_id": self.cust_2.id,
-                "room_id": self.room_blr_1.id,
-                "booking_type": "full_day",
-                "check_in_at": max_ci.isoformat(),
-                "check_out_at": max_co.isoformat(),
-            },
-        ).get_json()["booking"]["id"]
-        self.client.patch(f"/api/bookings/{max_b}/confirm", headers=self._auth(self.blr_tok))
-        self.client.patch(f"/api/bookings/{max_b}/check-in", headers=self._auth(self.blr_tok))
-
-        # 2 * 50000000.00 = 100000000.00 > MAX_CURRENCY_AMOUNT (99999999.99) -> 400
-        too_high = self.client.patch(
-            f"/api/bookings/{max_b}/extend",
-            headers=self._auth(self.blr_tok),
-            json={"extend_days": 1},
-        )
-        self.assertEqual(too_high.status_code, 400)
         still_intact = self.client.get(
-            f"/api/bookings/{max_b}", headers=self._auth(self.blr_tok)
+            f"/api/bookings/{h_id}", headers=self._auth(self.hyd_tok)
         ).get_json()["booking"]
-        self.assertEqual(still_intact["duration_units"], 1)
-        self.assertEqual(still_intact["total_amount"], 50000000.0)
+        self.assertEqual(still_intact["unit_rate"], 800.0)
+        self.assertEqual(still_intact["duration_units"], 2)
+        self.assertEqual(still_intact["total_amount"], 1600.0)
 
     def test_booking_search_date_filters_pagination_and_isolation(self):
         # Create diverse bookings across branches, sources, and dates
@@ -1899,6 +1697,627 @@ class TestBookingsAPI(unittest.TestCase):
         self.assertEqual(ok_co.status_code, 200)
         self.assertEqual(ok_co.get_json()["booking"]["status"], "checked_out")
         self.assertEqual(ok_co.get_json()["booking"]["room"]["status"], "cleaning")
+
+    def test_update_booking_payment_safeguard_and_exclude_booking_availability(self):
+        # Create 4-hour booking on room_hyd_1 (750 * 4 = 3000) and confirm it
+        ci = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0) + timedelta(hours=24)
+        co_4h = ci + timedelta(hours=4)
+
+        create_resp = self.client.post(
+            "/api/bookings",
+            headers=self._auth(self.hyd_tok),
+            json={
+                "user_id": self.cust_1.id,
+                "room_id": self.room_hyd_1.id,
+                "booking_type": "hourly",
+                "booking_source": "offline",
+                "check_in_at": ci.isoformat(),
+                "check_out_at": co_4h.isoformat(),
+                "guest_count": 2,
+            },
+        )
+        self.assertEqual(create_resp.status_code, 201)
+        booking_id = create_resp.get_json()["booking"]["id"]
+        self.assertEqual(create_resp.get_json()["booking"]["total_amount"], 3000.0)
+
+        self.assertEqual(
+            self.client.patch(
+                f"/api/bookings/{booking_id}/confirm", headers=self._auth(self.hyd_tok)
+            ).status_code,
+            200,
+        )
+
+        # Record completed (2000), partially refunded (1000 - 500 = 500 net), failed (2000), and pending (1000)
+        # Net collected must equal 2500.00 (pending and failed excluded; refund subtracted)
+        p_completed = self.client.post(
+            "/api/payments",
+            headers=self._auth(self.hyd_tok),
+            json={
+                "booking_id": booking_id,
+                "amount": 2000,
+                "payment_method": "upi",
+                "status": "completed",
+            },
+        )
+        self.assertEqual(p_completed.status_code, 201)
+
+        p_refund_target = self.client.post(
+            "/api/payments",
+            headers=self._auth(self.hyd_tok),
+            json={
+                "booking_id": booking_id,
+                "amount": 1000,
+                "payment_method": "card",
+                "status": "completed",
+            },
+        )
+        self.assertEqual(p_refund_target.status_code, 201)
+        p_refund_id = p_refund_target.get_json()["payment"]["id"]
+
+        self.assertEqual(
+            self.client.post(
+                f"/api/payments/{p_refund_id}/refund",
+                headers=self._auth(self.hyd_tok),
+                json={"refund_amount": 500, "refund_reason": "Partial adjustment"},
+            ).status_code,
+            200,
+        )
+
+        # Pending and failed payments must NOT count toward collected total
+        p_pending = self.client.post(
+            "/api/payments",
+            headers=self._auth(self.hyd_tok),
+            json={
+                "booking_id": booking_id,
+                "amount": 500,
+                "payment_method": "cash",
+                "status": "pending",
+            },
+        )
+        self.assertEqual(p_pending.status_code, 201)
+        p_to_fail = self.client.post(
+            "/api/payments",
+            headers=self._auth(self.hyd_tok),
+            json={
+                "booking_id": booking_id,
+                "amount": 500,
+                "payment_method": "wallet",
+                "status": "pending",
+            },
+        )
+        self.assertEqual(p_to_fail.status_code, 201)
+        self.assertEqual(
+            self.client.patch(
+                f"/api/payments/{p_to_fail.get_json()['payment']['id']}/status",
+                headers=self._auth(self.hyd_tok),
+                json={"status": "failed"},
+            ).status_code,
+            200,
+        )
+
+        # Attempting to shorten or extend schedule via PUT is prohibited (400 operation_not_supported)
+        co_3h = ci + timedelta(hours=3)
+        blocked_edit = self.client.put(
+            f"/api/bookings/{booking_id}",
+            headers=self._auth(self.hyd_tok),
+            json={
+                "check_in_at": ci.isoformat(),
+                "check_out_at": co_3h.isoformat(),
+            },
+        )
+        self.assertEqual(blocked_edit.status_code, 400)
+        self.assertEqual(blocked_edit.get_json()["error"], "operation_not_supported")
+
+        co_5h = ci + timedelta(hours=5)
+        blocked_extend_put = self.client.put(
+            f"/api/bookings/{booking_id}",
+            headers=self._auth(self.hyd_tok),
+            json={"check_out_at": co_5h.isoformat()},
+        )
+        self.assertEqual(blocked_extend_put.status_code, 400)
+        self.assertEqual(blocked_extend_put.get_json()["error"], "operation_not_supported")
+
+        # Existing booking and payments remain completely intact
+        after_fail = self.client.get(
+            f"/api/bookings/{booking_id}", headers=self._auth(self.hyd_tok)
+        ).get_json()["booking"]
+        self.assertEqual(after_fail["duration_units"], 4)
+        self.assertEqual(after_fail["total_amount"], 3000.0)
+        ledger = self.client.get(
+            f"/api/bookings/{booking_id}/payments", headers=self._auth(self.hyd_tok)
+        ).get_json()
+        self.assertEqual(ledger["paid_amount"], 2500.0)
+
+        # Preflight GET /api/rooms/availability excludes confirmed booking only when exclude_booking_id matches
+        avail_without_excl = self.client.get(
+            "/api/rooms/availability",
+            headers=self._auth(self.hyd_tok),
+            query_string={
+                "branch_id": self.branch_hyd.id,
+                "room_id": self.room_hyd_1.id,
+                "booking_type": "hourly",
+                "check_in_at": ci.isoformat(),
+                "check_out_at": (ci + timedelta(hours=6)).isoformat(),
+            },
+        )
+        self.assertEqual(avail_without_excl.status_code, 200)
+        self.assertEqual(avail_without_excl.get_json()["available_count"], 0)
+
+        avail_with_excl = self.client.get(
+            "/api/rooms/availability",
+            headers=self._auth(self.hyd_tok),
+            query_string={
+                "branch_id": self.branch_hyd.id,
+                "room_id": self.room_hyd_1.id,
+                "booking_type": "hourly",
+                "check_in_at": ci.isoformat(),
+                "check_out_at": (ci + timedelta(hours=6)).isoformat(),
+                "exclude_booking_id": booking_id,
+            },
+        )
+        self.assertEqual(avail_with_excl.status_code, 200)
+        excl_data = avail_with_excl.get_json()
+        self.assertEqual(excl_data["available_count"], 1)
+        self.assertEqual(excl_data["available_rooms"][0]["id"], self.room_hyd_1.id)
+        self.assertEqual(excl_data["available_rooms"][0]["estimated_total"], 4500.0)
+
+        # Cross-branch manager cannot exclude another branch's booking
+        cross_excl = self.client.get(
+            "/api/rooms/availability",
+            headers=self._auth(self.blr_tok),
+            query_string={
+                "room_id": self.room_blr_1.id,
+                "booking_type": "hourly",
+                "check_in_at": ci.isoformat(),
+                "check_out_at": (ci + timedelta(hours=2)).isoformat(),
+                "exclude_booking_id": booking_id,
+            },
+        )
+        self.assertEqual(cross_excl.status_code, 403)
+
+    def test_special_requests_validation_and_normalization_on_create_and_update(self):
+        base_hours = 30
+        exact_1000 = "x" * 1000
+        too_long_1001 = "x" * 1001
+
+        # Create cases producing None (omitted, explicit null, empty string, whitespace-only)
+        none_cases = (
+            ("omitted", {}),
+            ("explicit_null", {"special_requests": None}),
+            ("empty_string", {"special_requests": ""}),
+            ("whitespace_only", {"special_requests": "   \t\n  "}),
+        )
+        created_ids = []
+        for idx, (label, extra) in enumerate(none_cases):
+            ci, co = self._future_slot(base_hours + idx * 4, 2)
+            resp = self.client.post(
+                "/api/bookings",
+                headers=self._auth(self.hyd_tok),
+                json={
+                    "user_id": self.cust_1.id,
+                    "room_id": self.room_hyd_1.id,
+                    "booking_type": "hourly",
+                    "booking_source": "walk_in",
+                    "check_in_at": ci,
+                    "check_out_at": co,
+                    "guest_count": 1,
+                    **extra,
+                },
+            )
+            self.assertEqual(resp.status_code, 201, f"Failed create case: {label}")
+            b = resp.get_json()["booking"]
+            self.assertIsNone(b["special_requests"], f"Expected None for {label}")
+            created_ids.append(b["id"])
+
+        # Create with leading/trailing whitespace -> trimmed
+        ci_trim, co_trim = self._future_slot(base_hours + 20, 2)
+        trimmed_create = self.client.post(
+            "/api/bookings",
+            headers=self._auth(self.hyd_tok),
+            json={
+                "user_id": self.cust_1.id,
+                "room_id": self.room_hyd_1.id,
+                "booking_type": "hourly",
+                "booking_source": "offline",
+                "check_in_at": ci_trim,
+                "check_out_at": co_trim,
+                "guest_count": 2,
+                "special_requests": "  Late check-in & extra pillows \n ",
+            },
+        )
+        self.assertEqual(trimmed_create.status_code, 201)
+        trimmed_booking = trimmed_create.get_json()["booking"]
+        self.assertEqual(trimmed_booking["special_requests"], "Late check-in & extra pillows")
+
+        # Create with exact 1000 characters (plus outer spaces stripped to 1000) -> accepted intact
+        ci_1000, co_1000 = self._future_slot(base_hours + 24, 2)
+        exact_create = self.client.post(
+            "/api/bookings",
+            headers=self._auth(self.hyd_tok),
+            json={
+                "user_id": self.cust_1.id,
+                "room_id": self.room_hyd_1.id,
+                "booking_type": "hourly",
+                "booking_source": "walk_in",
+                "check_in_at": ci_1000,
+                "check_out_at": co_1000,
+                "guest_count": 1,
+                "special_requests": f"  {exact_1000}  ",
+            },
+        )
+        self.assertEqual(exact_create.status_code, 201)
+        self.assertEqual(exact_create.get_json()["booking"]["special_requests"], exact_1000)
+
+        # Create rejections: >1000 chars and non-string values return 400 validation_error
+        ci_bad, co_bad = self._future_slot(base_hours + 28, 2)
+        for bad_val in (too_long_1001, 12345, {"note": "bad"}, True, ["a"]):
+            bad_create = self.client.post(
+                "/api/bookings",
+                headers=self._auth(self.hyd_tok),
+                json={
+                    "user_id": self.cust_1.id,
+                    "room_id": self.room_hyd_1.id,
+                    "booking_type": "hourly",
+                    "booking_source": "walk_in",
+                    "check_in_at": ci_bad,
+                    "check_out_at": co_bad,
+                    "guest_count": 1,
+                    "special_requests": bad_val,
+                },
+            )
+            self.assertEqual(bad_create.status_code, 400)
+            self.assertEqual(bad_create.get_json()["error"], "validation_error")
+
+        # Update cases on trimmed_booking
+        booking_id = trimmed_booking["id"]
+        original_co = trimmed_booking["check_out_at"]
+        original_total = trimmed_booking["total_amount"]
+
+        # Update omitting special_requests preserves existing value
+        omit_update = self.client.put(
+            f"/api/bookings/{booking_id}",
+            headers=self._auth(self.hyd_tok),
+            json={"guest_count": 2},
+        )
+        self.assertEqual(omit_update.status_code, 200)
+        self.assertEqual(
+            omit_update.get_json()["booking"]["special_requests"],
+            "Late check-in & extra pillows",
+        )
+
+        # Update validation failures (>1000 chars, non-strings) alongside guest_count change
+        # must return 400 and leave ALL booking fields unchanged
+        for bad_val in (too_long_1001, 999, {"note": "bad"}, False):
+            bad_update = self.client.put(
+                f"/api/bookings/{booking_id}",
+                headers=self._auth(self.hyd_tok),
+                json={
+                    "guest_count": 3,
+                    "special_requests": bad_val,
+                },
+            )
+            self.assertEqual(bad_update.status_code, 400)
+            self.assertEqual(bad_update.get_json()["error"], "validation_error")
+
+            persisted = self.client.get(
+                f"/api/bookings/{booking_id}", headers=self._auth(self.hyd_tok)
+            ).get_json()["booking"]
+            self.assertEqual(persisted["guest_count"], 2)
+            self.assertEqual(persisted["check_out_at"], original_co)
+            self.assertEqual(persisted["total_amount"], original_total)
+            self.assertEqual(persisted["special_requests"], "Late check-in & extra pillows")
+
+        # Update with trimmed text and exact 1000 characters
+        trim_upd = self.client.put(
+            f"/api/bookings/{booking_id}",
+            headers=self._auth(self.hyd_tok),
+            json={"special_requests": "  Airport pickup requested \t "},
+        )
+        self.assertEqual(trim_upd.status_code, 200)
+        self.assertEqual(trim_upd.get_json()["booking"]["special_requests"], "Airport pickup requested")
+
+        exact_upd = self.client.put(
+            f"/api/bookings/{booking_id}",
+            headers=self._auth(self.hyd_tok),
+            json={"special_requests": exact_1000},
+        )
+        self.assertEqual(exact_upd.status_code, 200)
+        self.assertEqual(exact_upd.get_json()["booking"]["special_requests"], exact_1000)
+
+        # Update normalizing blank/empty/null to None
+        for label, clear_val in (
+            ("empty_string", ""),
+            ("whitespace_only", "   \n "),
+            ("explicit_null", None),
+        ):
+            # Set non-empty first so clearing to None is verified every iteration
+            self.assertEqual(
+                self.client.put(
+                    f"/api/bookings/{booking_id}",
+                    headers=self._auth(self.hyd_tok),
+                    json={"special_requests": f"Reset before {label}"},
+                ).status_code,
+                200,
+            )
+            cleared_upd = self.client.put(
+                f"/api/bookings/{booking_id}",
+                headers=self._auth(self.hyd_tok),
+                json={"special_requests": clear_val},
+            )
+            self.assertEqual(cleared_upd.status_code, 200, f"Failed clear case: {label}")
+            self.assertIsNone(
+                cleared_upd.get_json()["booking"]["special_requests"],
+                f"Expected None on clear case: {label}",
+            )
+
+    def test_booking_create_update_and_extend_safely_handle_unpriced_inventory(self):
+        unpriced_cat = RoomCategory(
+            branch_id=self.branch_hyd.id,
+            name="Unpriced Dev Category",
+            base_hourly_rate=None,
+            base_full_day_rate=None,
+            max_occupancy=2,
+            min_booking_hours=1,
+            is_active=True,
+        )
+        db.session.add(unpriced_cat)
+        db.session.flush()
+
+        unpriced_room = Room(
+            branch_id=self.branch_hyd.id,
+            category_id=unpriced_cat.id,
+            room_number="195",
+            status="available",
+            is_active=True,
+        )
+        db.session.add(unpriced_room)
+        db.session.commit()
+
+        t_in = datetime(2026, 12, 28, 10, 0, tzinfo=timezone.utc)
+        t_out = t_in + timedelta(hours=2)
+
+        # 1. Creating booking on unpriced room fails with 400 pricing_not_configured and inserts nothing
+        for btype, co in (("hourly", t_out), ("full_day", t_in + timedelta(days=1))):
+            fail_create = self.client.post(
+                "/api/bookings",
+                headers=self._auth(self.hyd_tok),
+                json={
+                    "user_id": self.cust_1.id,
+                    "room_id": unpriced_room.id,
+                    "booking_type": btype,
+                    "booking_source": "walk_in",
+                    "check_in_at": t_in.isoformat(),
+                    "check_out_at": co.isoformat(),
+                },
+            )
+            self.assertEqual(fail_create.status_code, 400)
+            self.assertEqual(fail_create.get_json()["error"], "pricing_not_configured")
+
+        self.assertIsNone(
+            db.session.execute(
+                db.select(Booking.id).where(Booking.room_id == unpriced_room.id)
+            ).scalar_one_or_none()
+        )
+
+        # 2. Configure hourly rate only -> hourly booking succeeds, switching to full_day via PUT rejects
+        unpriced_cat.base_hourly_rate = Decimal("600.00")
+        db.session.commit()
+
+        ok_create = self.client.post(
+            "/api/bookings",
+            headers=self._auth(self.hyd_tok),
+            json={
+                "user_id": self.cust_1.id,
+                "room_id": unpriced_room.id,
+                "booking_type": "hourly",
+                "booking_source": "walk_in",
+                "check_in_at": t_in.isoformat(),
+                "check_out_at": t_out.isoformat(),
+            },
+        )
+        self.assertEqual(ok_create.status_code, 201)
+        booking_id = ok_create.get_json()["booking"]["id"]
+
+        fail_switch_type = self.client.put(
+            f"/api/bookings/{booking_id}",
+            headers=self._auth(self.hyd_tok),
+            json={
+                "booking_type": "full_day",
+                "check_out_at": (t_in + timedelta(days=1)).isoformat(),
+            },
+        )
+        self.assertEqual(fail_switch_type.status_code, 400)
+        self.assertEqual(fail_switch_type.get_json()["error"], "operation_not_supported")
+
+        # 3. Even if category hourly rate is later cleared back to None:
+        #    - updating special_requests still works
+        #    - rescheduling via PUT or extending via PATCH fails with operation_not_supported
+        #    - confirming and checking in preserve the agreed snapshot
+        unpriced_cat.base_hourly_rate = None
+        db.session.commit()
+
+        upd_notes = self.client.put(
+            f"/api/bookings/{booking_id}",
+            headers=self._auth(self.hyd_tok),
+            json={"special_requests": "Quiet room"},
+        )
+        self.assertEqual(upd_notes.status_code, 200)
+
+        fail_reschedule = self.client.put(
+            f"/api/bookings/{booking_id}",
+            headers=self._auth(self.hyd_tok),
+            json={"check_out_at": (t_in + timedelta(hours=3)).isoformat()},
+        )
+        self.assertEqual(fail_reschedule.status_code, 400)
+        self.assertEqual(fail_reschedule.get_json()["error"], "operation_not_supported")
+
+        self.assertEqual(
+            self.client.patch(
+                f"/api/bookings/{booking_id}/confirm",
+                headers=self._auth(self.hyd_tok),
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.patch(
+                f"/api/bookings/{booking_id}/check-in",
+                headers=self._auth(self.hyd_tok),
+            ).status_code,
+            200,
+        )
+        ext_resp = self.client.patch(
+            f"/api/bookings/{booking_id}/extend",
+            headers=self._auth(self.hyd_tok),
+            json={"extend_hours": 1},
+        )
+        self.assertEqual(ext_resp.status_code, 400)
+        self.assertEqual(ext_resp.get_json()["error"], "operation_not_supported")
+
+    def test_booking_mutation_paths_reset_snapshot_before_room_lock_and_avoid_range_for_update(self):
+        t_in = datetime(2026, 12, 30, 10, 0, tzinfo=timezone.utc)
+        t_out = t_in + timedelta(hours=2)
+
+        b_create = self.client.post(
+            "/api/bookings",
+            headers=self._auth(self.cust1_tok),
+            json={
+                "room_id": self.room_hyd_1.id,
+                "booking_type": "hourly",
+                "check_in_at": t_in.isoformat(),
+                "check_out_at": t_out.isoformat(),
+            },
+        )
+        self.assertEqual(b_create.status_code, 201)
+        b1_id = b_create.get_json()["booking"]["id"]
+
+        b2_create = self.client.post(
+            "/api/bookings",
+            headers=self._auth(self.cust2_tok),
+            json={
+                "room_id": self.room_hyd_1.id,
+                "booking_type": "hourly",
+                "check_in_at": (t_in + timedelta(hours=3)).isoformat(),
+                "check_out_at": (t_in + timedelta(hours=5)).isoformat(),
+            },
+        )
+        self.assertEqual(b2_create.status_code, 201)
+        b2_id = b2_create.get_json()["booking"]["id"]
+
+        in_tx_at_lock = []
+        orig_lock_pair = avail_svc.lock_room_and_booking
+
+        def _spy_lock_pair(bid, rid):
+            in_tx_at_lock.append(db.session().in_transaction())
+            return orig_lock_pair(bid, rid)
+
+        with patch("app.routes.bookings.lock_room_and_booking", side_effect=_spy_lock_pair):
+            # 1) update_booking resets prior read snapshot cleanly before locking
+            u_resp = self.client.put(
+                f"/api/bookings/{b1_id}",
+                headers=self._auth(self.hyd_tok),
+                json={"special_requests": "Window seat"},
+            )
+            self.assertEqual(u_resp.status_code, 200)
+
+            # 2) confirm_booking resets snapshot; prohibited schedule PUT rejects cleanly
+            c_resp = self.client.patch(
+                f"/api/bookings/{b1_id}/confirm",
+                headers=self._auth(self.hyd_tok),
+            )
+            self.assertEqual(c_resp.status_code, 200)
+
+            prohibited_upd = self.client.put(
+                f"/api/bookings/{b2_id}",
+                headers=self._auth(self.hyd_tok),
+                json={
+                    "check_in_at": (t_in + timedelta(hours=2)).isoformat(),
+                    "check_out_at": (t_in + timedelta(hours=5)).isoformat(),
+                },
+            )
+            self.assertEqual(prohibited_upd.status_code, 400)
+            self.assertEqual(prohibited_upd.get_json()["error"], "operation_not_supported")
+
+            # Confirm b2 in its non-overlapping slot [t_in+3h, t_in+5h]
+            c2_resp = self.client.patch(
+                f"/api/bookings/{b2_id}/confirm",
+                headers=self._auth(self.hyd_tok),
+            )
+            self.assertEqual(c2_resp.status_code, 200)
+
+            # 3) check_in_booking & check_out_booking reset snapshot; PATCH /extend is disabled
+            ci_resp = self.client.patch(
+                f"/api/bookings/{b1_id}/check-in",
+                headers=self._auth(self.hyd_tok),
+            )
+            self.assertEqual(ci_resp.status_code, 200)
+
+            ext_resp = self.client.patch(
+                f"/api/bookings/{b1_id}/extend",
+                headers=self._auth(self.hyd_tok),
+                json={"extend_hours": 1},
+            )
+            self.assertEqual(ext_resp.status_code, 400)
+            self.assertEqual(ext_resp.get_json()["error"], "operation_not_supported")
+
+            # Check out b1, then cancel b2 and verify every lock call began outside any prior read transaction
+            co_resp = self.client.patch(
+                f"/api/bookings/{b1_id}/check-out",
+                headers=self._auth(self.hyd_tok),
+            )
+            self.assertEqual(co_resp.status_code, 200)
+
+        cancel_resp = self.client.patch(
+            f"/api/bookings/{b2_id}/cancel",
+            headers=self._auth(self.hyd_tok),
+            json={"cancellation_reason": "Guest changed plans"},
+        )
+        self.assertEqual(cancel_resp.status_code, 200)
+        self.assertTrue(len(in_tx_at_lock) >= 6)
+        self.assertEqual(in_tx_at_lock, [False] * len(in_tx_at_lock))
+
+    def test_booking_search_matches_customer_across_canonical_and_formatted_phones(self):
+        ci = (datetime.now(timezone.utc) + timedelta(days=3)).replace(
+            minute=0, second=0, microsecond=0
+        )
+        co = ci + timedelta(hours=2)
+        formatted_cust = User(
+            full_name="Formatted Search Guest",
+            email="fmtsearch@example.com",
+            phone="+91-98444-55667",
+            phone_e164="+919844455667",
+            role="customer",
+            branch_id=None,
+            password_hash=None,
+            is_active=True,
+        )
+        db.session.add(formatted_cust)
+        db.session.flush()
+        bk = Booking(
+            booking_reference="HGR-PH-SEARCH1",
+            branch_id=self.branch_hyd.id,
+            room_id=self.room_hyd_1.id,
+            user_id=formatted_cust.id,
+            booking_type="hourly",
+            booking_source="walk_in",
+            status="confirmed",
+            check_in_at=ci,
+            check_out_at=co,
+            guest_count=1,
+            duration_units=2,
+            unit_rate=Decimal("750.00"),
+            total_amount=Decimal("1500.00"),
+        )
+        db.session.add(bk)
+        db.session.commit()
+
+        for q in ("+919844455667", "+91 98444 55667", "9844455667"):
+            resp = self.client.get(
+                f"/api/bookings?q={q.replace('+', '%2B').replace(' ', '%20')}",
+                headers=self._auth(self.hyd_tok),
+            )
+            self.assertEqual(resp.status_code, 200)
+            refs = [b["booking_reference"] for b in resp.get_json()["bookings"]]
+            self.assertIn("HGR-PH-SEARCH1", refs)
 
 
 if __name__ == "__main__":

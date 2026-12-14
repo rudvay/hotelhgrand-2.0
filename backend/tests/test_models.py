@@ -208,6 +208,43 @@ class TestHotelModels(unittest.TestCase):
                 db.session.flush()
             db.session.rollback()
 
+    def test_nullable_password_hash_allowed_only_for_customers(self):
+        walk_in = User(
+            full_name="Passwordless Walk-In",
+            email="pwless_model@hotelhgrand.com",
+            phone="+91-9888811111",
+            password_hash=None,
+            role="customer",
+        )
+        db.session.add(walk_in)
+        db.session.commit()
+        self.assertIsNone(walk_in.password_hash)
+        self.assertFalse(walk_in.check_password("Anything123!"))
+
+        for staff_role, bid in (("owner", None), ("branch_manager", self.branch_a.id)):
+            invalid_staff = User(
+                full_name=f"No PW {staff_role}",
+                email=f"nopw_{staff_role}@hotelhgrand.com",
+                password_hash=None,
+                role=staff_role,
+                branch_id=bid,
+            )
+            db.session.add(invalid_staff)
+            with self.assertRaises(ValueError):
+                db.session.flush()
+            db.session.rollback()
+
+        blank_pw_customer = User(
+            full_name="Blank PW Customer",
+            email="blankpw@hotelhgrand.com",
+            password_hash="   ",
+            role="customer",
+        )
+        db.session.add(blank_pw_customer)
+        with self.assertRaises(ValueError):
+            db.session.flush()
+        db.session.rollback()
+
     def test_db_check_constraint_enforces_role_branch_rule(self):
         with self.assertRaises(IntegrityError):
             db.session.execute(
@@ -703,6 +740,54 @@ class TestHotelModels(unittest.TestCase):
                 {"bid": default_booking.id},
             )
         db.session.rollback()
+
+    def test_room_category_allows_null_rates_while_rejecting_negative_rates(self):
+        unpriced_cat = RoomCategory(
+            branch_id=self.branch_a.id,
+            name="Unpriced Standard",
+            base_hourly_rate=None,
+            base_full_day_rate=None,
+        )
+        db.session.add(unpriced_cat)
+        db.session.flush()
+
+        unpriced_room = Room(
+            branch_id=self.branch_a.id,
+            category_id=unpriced_cat.id,
+            room_number="199",
+        )
+        db.session.add(unpriced_room)
+        db.session.commit()
+
+        refreshed_cat = db.session.get(RoomCategory, unpriced_cat.id)
+        refreshed_room = db.session.get(Room, unpriced_room.id)
+        self.assertIsNone(refreshed_cat.base_hourly_rate)
+        self.assertIsNone(refreshed_cat.base_full_day_rate)
+        self.assertIsNone(refreshed_room.effective_hourly_rate)
+        self.assertIsNone(refreshed_room.effective_full_day_rate)
+
+        # Negative rates still rejected by ORM validator and DB check constraints
+        for kwargs in (
+            {"base_hourly_rate": Decimal("-1.00"), "base_full_day_rate": None},
+            {"base_hourly_rate": None, "base_full_day_rate": Decimal("-0.01")},
+        ):
+            bad_cat = RoomCategory(
+                branch_id=self.branch_a.id,
+                name="Bad Negative",
+                **kwargs,
+            )
+            db.session.add(bad_cat)
+            with self.assertRaises(ValueError):
+                db.session.flush()
+            db.session.rollback()
+
+        for sql_stmt in (
+            "UPDATE room_categories SET base_hourly_rate = -1.00 WHERE id = :cid",
+            "UPDATE room_categories SET base_full_day_rate = -1.00 WHERE id = :cid",
+        ):
+            with self.assertRaises(IntegrityError):
+                db.session.execute(text(sql_stmt), {"cid": unpriced_cat.id})
+            db.session.rollback()
 
 
 if __name__ == "__main__":

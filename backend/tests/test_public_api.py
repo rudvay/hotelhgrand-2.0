@@ -269,7 +269,9 @@ class TestPublicCatalogAndAvailabilityAPI(unittest.TestCase):
             "country",
             "postal_code",
             "phone",
+            "whatsapp",
             "email",
+            "google_maps_url",
         }
         for b in branches:
             self.assertEqual(set(b.keys()), expected_keys)
@@ -290,6 +292,22 @@ class TestPublicCatalogAndAvailabilityAPI(unittest.TestCase):
         )
         self.assertEqual(self.client.get("/api/public/branches/999999").status_code, 404)
 
+        # If placeholder dev address is present, _serialize_public_branch omits it cleanly
+        self.branch_hyd.address = "Temporary Dev Property, Test"
+        self.branch_hyd.whatsapp = "8328441629"
+        self.branch_hyd.google_maps_url = (
+            "https://www.google.com/maps/place/HOTEL+H+GRAND/@17.3257908,78.5574845,17z/"
+        )
+        self.branch_hyd.email = None
+        db.session.commit()
+        sanitized_detail = self.client.get(f"/api/public/branches/{self.branch_hyd.id}")
+        self.assertEqual(sanitized_detail.status_code, 200)
+        b_payload = sanitized_detail.get_json()["branch"]
+        self.assertIsNone(b_payload["address"])
+        self.assertIsNone(b_payload["email"])
+        self.assertEqual(b_payload["whatsapp"], "8328441629")
+        self.assertIn("google.com/maps", b_payload["google_maps_url"])
+
         # If all branches are deactivated, returns empty list cleanly
         self.branch_hyd.is_active = False
         self.branch_blr.is_active = False
@@ -299,16 +317,17 @@ class TestPublicCatalogAndAvailabilityAPI(unittest.TestCase):
         self.assertEqual(empty_resp.get_json(), {"branches": []})
 
     def test_public_rooms_list_filters_detail_and_safe_fields(self):
-        # Anonymous user sees only active rooms under active branches and active categories
+        # Anonymous user sees active, operationally bookable rooms under active branches and categories
         resp = self.client.get("/api/public/rooms")
         self.assertEqual(resp.status_code, 200)
         rooms = resp.get_json()["rooms"]
         self.assertEqual(
             {r["id"] for r in rooms},
-            {self.room_hyd_101.id, self.room_hyd_102.id, self.room_hyd_maint.id, self.room_blr_201.id},
+            {self.room_hyd_101.id, self.room_hyd_102.id, self.room_blr_201.id},
         )
-        # Verify excluded ineligible rooms
+        # Verify excluded ineligible and operationally unbookable rooms
         room_ids = {r["id"] for r in rooms}
+        self.assertNotIn(self.room_hyd_maint.id, room_ids)
         self.assertNotIn(self.room_hyd_inactive.id, room_ids)
         self.assertNotIn(self.room_hyd_bad_cat.id, room_ids)
         self.assertNotIn(self.room_inactive_branch.id, room_ids)
@@ -323,6 +342,7 @@ class TestPublicCatalogAndAvailabilityAPI(unittest.TestCase):
                     "room_number",
                     "floor",
                     "is_ac",
+                    "is_operationally_bookable",
                     "amenities",
                     "effective_hourly_rate",
                     "effective_full_day_rate",
@@ -332,6 +352,7 @@ class TestPublicCatalogAndAvailabilityAPI(unittest.TestCase):
                     "branch",
                 },
             )
+            self.assertIs(r["is_operationally_bookable"], True)
             self.assertNotIn("notes", r)
             self.assertNotIn("status", r)
             self.assertNotIn("is_active", r)
@@ -374,11 +395,21 @@ class TestPublicCatalogAndAvailabilityAPI(unittest.TestCase):
         self.assertEqual(detail.status_code, 200)
         room_data = detail.get_json()["room"]
         self.assertEqual(room_data["room_number"], "101")
+        self.assertIs(room_data["is_operationally_bookable"], True)
         self.assertEqual(room_data["category"]["base_hourly_rate"], 750.0)
         self.assertEqual(room_data["category"]["base_full_day_rate"], 4500.0)
         self.assertNotIn("notes", room_data)
         self.assertNotIn("status", room_data)
         self.assertNotIn("SECRET", detail.get_data(as_text=True))
+
+        # Operationally unbookable room stays hidden in listings, returns safe flag on detail
+        maint_detail = self.client.get(f"/api/public/rooms/{self.room_hyd_maint.id}")
+        self.assertEqual(maint_detail.status_code, 200)
+        maint_data = maint_detail.get_json()["room"]
+        self.assertIs(maint_data["is_operationally_bookable"], False)
+        self.assertNotIn("notes", maint_data)
+        self.assertNotIn("status", maint_data)
+        self.assertNotIn("SECRET", maint_detail.get_data(as_text=True))
 
         # Ineligible or nonexistent rooms return 404
         for hidden_id in (
@@ -649,7 +680,7 @@ class TestPublicCatalogAndAvailabilityAPI(unittest.TestCase):
         ac_list = self.client.get(
             f"/api/public/rooms?branch_id={self.branch_hyd.id}&is_ac=true"
         ).get_json()["rooms"]
-        self.assertEqual({r["id"] for r in ac_list}, {self.room_hyd_102.id, self.room_hyd_maint.id})
+        self.assertEqual({r["id"] for r in ac_list}, {self.room_hyd_102.id})
         self.assertEqual(self.client.get("/api/public/rooms?is_ac=bad").status_code, 400)
 
         t_in = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
@@ -682,6 +713,150 @@ class TestPublicCatalogAndAvailabilityAPI(unittest.TestCase):
         self.assertEqual(r_avail["estimated_total"], 1800.0)
         self.assertFalse(r_avail["is_ac"])
         self.assertEqual(r_avail["amenities"], ["Wi-Fi", "Work Desk"])
+
+    def test_public_listings_and_availability_work_safely_for_unpriced_inventory(self):
+        unpriced_cat = RoomCategory(
+            branch_id=self.branch_hyd.id,
+            name="Unpriced Standard",
+            base_hourly_rate=None,
+            base_full_day_rate=None,
+            max_occupancy=2,
+            min_booking_hours=1,
+            is_active=True,
+        )
+        db.session.add(unpriced_cat)
+        db.session.flush()
+
+        unpriced_room = Room(
+            branch_id=self.branch_hyd.id,
+            category_id=unpriced_cat.id,
+            room_number="140",
+            floor=4,
+            status="available",
+            is_active=True,
+            is_ac=True,
+        )
+        db.session.add(unpriced_room)
+        db.session.commit()
+
+        list_resp = self.client.get(f"/api/public/rooms?category_id={unpriced_cat.id}")
+        self.assertEqual(list_resp.status_code, 200)
+        rooms_json = list_resp.get_json()["rooms"]
+        self.assertEqual(len(rooms_json), 1)
+        self.assertIsNone(rooms_json[0]["effective_hourly_rate"])
+        self.assertIsNone(rooms_json[0]["effective_full_day_rate"])
+        self.assertIsNone(rooms_json[0]["category"]["base_hourly_rate"])
+        self.assertIsNone(rooms_json[0]["category"]["base_full_day_rate"])
+
+        detail_resp = self.client.get(f"/api/public/rooms/{unpriced_room.id}")
+        self.assertEqual(detail_resp.status_code, 200)
+        self.assertIsNone(detail_resp.get_json()["room"]["category"]["base_hourly_rate"])
+
+        # Phase 2D.8: Legacy public availability must never present unpriced rooms as bookable inventory
+        t_in = datetime(2026, 12, 23, 10, 0, tzinfo=timezone.utc)
+        for query_params in (
+            {
+                "branch_id": self.branch_hyd.id,
+                "room_id": unpriced_room.id,
+                "booking_type": "hourly",
+                "check_in_at": t_in.isoformat(),
+                "check_out_at": (t_in + timedelta(hours=2)).isoformat(),
+            },
+            {
+                "branch_id": self.branch_hyd.id,
+                "room_id": unpriced_room.id,
+                "check_in_at": t_in.isoformat(),
+                "check_out_at": (t_in + timedelta(hours=2)).isoformat(),
+            },
+        ):
+            avail_resp = self.client.get(self._pub_avail_url(**query_params))
+            self.assertEqual(avail_resp.status_code, 200)
+            avail_data = avail_resp.get_json()
+            self.assertEqual(avail_data["available_count"], 0)
+            self.assertEqual(avail_data["available_rooms"], [])
+
+    def test_public_listing_detail_and_availability_operational_status_matrix(self):
+        room_hyd_cleaning = Room(
+            branch_id=self.branch_hyd.id,
+            category_id=self.cat_hyd_deluxe.id,
+            room_number="114",
+            floor=1,
+            status="cleaning",
+            is_active=True,
+            is_ac=True,
+            notes="SECRET CLEANING NOTE",
+        )
+        room_hyd_oos = Room(
+            branch_id=self.branch_hyd.id,
+            category_id=self.cat_hyd_deluxe.id,
+            room_number="115",
+            floor=1,
+            status="out_of_service",
+            is_active=True,
+            is_ac=True,
+            notes="SECRET OOS NOTE",
+        )
+        room_hyd_occupied = Room(
+            branch_id=self.branch_hyd.id,
+            category_id=self.cat_hyd_deluxe.id,
+            room_number="116",
+            floor=1,
+            status="occupied",
+            is_active=True,
+            is_ac=True,
+            notes="SECRET OCCUPIED NOTE",
+        )
+        db.session.add_all([room_hyd_cleaning, room_hyd_oos, room_hyd_occupied])
+        db.session.commit()
+
+        # Public listing excludes cleaning, maintenance, out_of_service; retains available & occupied
+        list_resp = self.client.get("/api/public/rooms")
+        self.assertEqual(list_resp.status_code, 200)
+        listed_ids = {r["id"] for r in list_resp.get_json()["rooms"]}
+        self.assertIn(self.room_hyd_101.id, listed_ids)
+        self.assertIn(self.room_hyd_102.id, listed_ids)
+        self.assertIn(room_hyd_occupied.id, listed_ids)
+        self.assertIn(self.room_blr_201.id, listed_ids)
+        self.assertNotIn(room_hyd_cleaning.id, listed_ids)
+        self.assertNotIn(self.room_hyd_maint.id, listed_ids)
+        self.assertNotIn(room_hyd_oos.id, listed_ids)
+
+        # Direct room details expose is_operationally_bookable accurately without notes or raw status
+        expected_bookable = [
+            (self.room_hyd_101.id, True),
+            (room_hyd_occupied.id, True),
+            (room_hyd_cleaning.id, False),
+            (self.room_hyd_maint.id, False),
+            (room_hyd_oos.id, False),
+        ]
+        for rid, is_bookable in expected_bookable:
+            detail_resp = self.client.get(f"/api/public/rooms/{rid}")
+            self.assertEqual(detail_resp.status_code, 200)
+            payload = detail_resp.get_json()["room"]
+            self.assertIs(payload["is_operationally_bookable"], is_bookable)
+            self.assertNotIn("status", payload)
+            self.assertNotIn("notes", payload)
+            self.assertNotIn("SECRET", detail_resp.get_data(as_text=True))
+
+        # Public availability excludes cleaning, maintenance, out_of_service; retains available & occupied
+        t_in = datetime(2026, 12, 24, 10, 0, tzinfo=timezone.utc)
+        t_out = t_in + timedelta(hours=2)
+        avail_resp = self.client.get(
+            self._pub_avail_url(
+                branch_id=self.branch_hyd.id,
+                booking_type="hourly",
+                check_in_at=t_in.isoformat(),
+                check_out_at=t_out.isoformat(),
+            )
+        )
+        self.assertEqual(avail_resp.status_code, 200)
+        avail_ids = {r["id"] for r in avail_resp.get_json()["available_rooms"]}
+        self.assertIn(self.room_hyd_101.id, avail_ids)
+        self.assertIn(self.room_hyd_102.id, avail_ids)
+        self.assertIn(room_hyd_occupied.id, avail_ids)
+        self.assertNotIn(room_hyd_cleaning.id, avail_ids)
+        self.assertNotIn(self.room_hyd_maint.id, avail_ids)
+        self.assertNotIn(room_hyd_oos.id, avail_ids)
 
 
 if __name__ == "__main__":

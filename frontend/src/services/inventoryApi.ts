@@ -1,12 +1,17 @@
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from "./api";
 import type {
   BookingType,
+  BranchPricingRule,
+  CreateBranchPricingRulePayload,
   CreateRoomPayload,
+  PricingAuditLogsResponse,
   PublicAvailabilityResponse,
   RoomCategory,
   RoomCategoryPayload,
+  RoomInventorySummaryResponse,
   RoomStatus,
   StaffRoom,
+  UpdateBranchPricingRulePayload,
   UpdateRoomPayload,
 } from "../types/api";
 
@@ -27,6 +32,7 @@ export interface StaffAvailabilityParams {
   booking_type?: BookingType | null;
   guest_count?: number | null;
   is_ac?: boolean | null;
+  exclude_booking_id?: number | null;
 }
 
 export async function fetchStaffRooms(
@@ -108,6 +114,7 @@ export async function fetchStaffAvailability(
       booking_type: params.booking_type,
       guest_count: params.guest_count,
       is_ac: params.is_ac,
+      exclude_booking_id: params.exclude_booking_id,
     },
     signal,
   });
@@ -147,4 +154,93 @@ export async function updateStaffCategory(
     { auth: true }
   );
   return data.room_category;
+}
+
+export async function fetchRoomInventorySummary(
+  branchId?: number | null,
+  signal?: AbortSignal
+): Promise<RoomInventorySummaryResponse> {
+  return apiGet<RoomInventorySummaryResponse>("/rooms/inventory-summary", {
+    auth: true,
+    params: { branch_id: branchId },
+    signal,
+  });
+}
+
+export interface PricingRuleFilters {
+  branch_id?: number | null;
+  category_id?: number | null;
+  is_ac?: boolean | null;
+  is_active?: boolean | null;
+  weekday?: number | null;
+}
+
+export async function fetchStaffPricingRules(
+  filters?: PricingRuleFilters,
+  signal?: AbortSignal
+): Promise<BranchPricingRule[]> {
+  const data = await apiGet<{ rules: BranchPricingRule[] }>("/pricing/rules", {
+    auth: true,
+    params: {
+      branch_id: filters?.branch_id,
+      category_id: filters?.category_id,
+      is_ac: filters?.is_ac,
+      is_active: filters?.is_active,
+      weekday: filters?.weekday,
+    },
+    signal,
+  });
+  return data.rules;
+}
+
+export async function createStaffPricingRule(
+  payload: CreateBranchPricingRulePayload
+): Promise<BranchPricingRule> {
+  const data = await apiPost<{ message: string; rule: BranchPricingRule }>(
+    "/pricing/rules",
+    payload,
+    { auth: true }
+  );
+  return data.rule;
+}
+
+export async function updateStaffPricingRule(
+  ruleId: number,
+  payload: UpdateBranchPricingRulePayload
+): Promise<BranchPricingRule> {
+  const data = await apiPut<{ message: string; rule: BranchPricingRule }>(
+    `/pricing/rules/${ruleId}`,
+    payload,
+    { auth: true }
+  );
+  return data.rule;
+}
+
+export async function toggleStaffPricingRuleStatus(
+  ruleId: number,
+  isActive: boolean,
+  reason?: string | null
+): Promise<BranchPricingRule> {
+  const data = await apiPatch<{ message: string; rule: BranchPricingRule }>(
+    `/pricing/rules/${ruleId}/status`,
+    { is_active: isActive, ...(reason ? { reason } : {}) },
+    { auth: true }
+  );
+  return data.rule;
+}
+
+export async function fetchPricingAuditLogs(
+  filters?: { branch_id?: number | null; pricing_rule_id?: number | null; page?: number; limit?: number },
+  signal?: AbortSignal
+): Promise<PricingAuditLogsResponse> {
+  return apiGet<PricingAuditLogsResponse>("/pricing/audit-logs", {
+    auth: true,
+    params: {
+      branch_id: filters?.branch_id,
+      pricing_rule_id: filters?.pricing_rule_id,
+      page: filters?.page,
+      limit: filters?.limit,
+    },
+    signal,
+  });
 }

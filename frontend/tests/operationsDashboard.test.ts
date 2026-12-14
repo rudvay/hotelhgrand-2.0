@@ -6,6 +6,8 @@ import type {
   BookingPaymentsResponse,
   PaymentRecord,
   PaymentSummaryResponse,
+  PublicAvailabilityResponse,
+  PublicAvailableRoom,
   PublicBranch,
   StaffBooking,
   StaffRoom,
@@ -13,49 +15,60 @@ import type {
 import { formatInr } from "../src/utils/format.ts";
 import {
   MANUAL_ROOM_STATUS_TARGETS,
-  MAX_BOOKING_EXTENSION_DAYS,
-  MAX_BOOKING_EXTENSION_HOURS,
+  MAX_BOOKING_REFERENCE_LENGTH,
+  MAX_BOOKING_SEARCH_LENGTH,
+  MAX_CUSTOMER_SEARCH_LENGTH,
   MAX_INR_CURRENCY_AMOUNT,
+  MAX_SPECIAL_REQUESTS_LENGTH,
   MAX_TRANSACTION_REFERENCE_LENGTH,
   PROPERTY_TIME_ZONE,
+  STAFF_BOOKING_SOURCES,
   SUPPORTED_PAYMENT_METHODS,
   SUPPORTED_PAYMENT_STATUSES,
   buildBookingReceiptSummary,
   buildBranchComparisonRows,
   buildBranchManagerOperationsKpis,
+  buildCreateStaffBookingPayload,
   buildOwnerOperationsKpis,
+  buildUpdateStaffBookingPayload,
   calculateBookingBalanceFromPayments,
-  calculateExtendedBookingPreview,
   calculateOperationalOccupancy,
   calculateRemainingBalanceAfterPayment,
+  canCancelBooking,
   canCheckInBooking,
   canCheckOutBooking,
   canCollectBookingPayment,
   canCompletePendingPayment,
   canCompleteRoomCleaning,
-  canExtendBooking,
+  canConfirmBooking,
+  canEditBooking,
   canFailPendingPayment,
   canManuallyUpdateRoomStatus,
+  canMarkNoShowBooking,
   canRefundPayment,
   doesRoomStatusTransitionRequireConfirmation,
+  extractSelectableAvailableRooms,
+  formatAvailableRoomEstimateSummary,
   formatBookingDateTime,
   formatBookingDuration,
   formatBookingTimeRange,
   formatLocalIsoTimestamp,
   formatOccupancyPercent,
   formatOptionalInr,
-  getAllowedExtensionUnits,
   getAllowedManualRoomStatusTargets,
   getBookingSourceLabel,
   getBookingStatusBadgeClass,
   getBookingStatusLabel,
   getBookingTypeLabel,
+  getCancelBookingBlockReason,
   getCheckInBlockReason,
   getCheckOutBlockReason,
   getCollectBookingPaymentBlockReason,
   getCompletePendingPaymentBlockReason,
-  getExtendBlockReason,
+  getConfirmBookingBlockReason,
+  getEditBookingBlockReason,
   getLocalDayBoundaries,
+  getMarkNoShowBlockReason,
   getPaymentMethodLabel,
   getPaymentMethodMeta,
   getPaymentStatusBadgeClass,
@@ -66,22 +79,28 @@ import {
   getRefundBlockReason,
   getRemainingRefundableAmount,
   getRoomStatusLabel,
+  isoToPropertyDateTimeLocal,
   isManualRoomStatusTarget,
   isSupportedPaymentMethod,
   isSupportedPaymentStatus,
   parseInrInputToPaise,
+  propertyDateTimeLocalToIsoUtc,
   propertyDateToEndBound,
   propertyDateToIsoRange,
   propertyDateToStartBound,
   resolveOperationsScope,
   summarizeRoomOperationalStatuses,
-  validateBookingExtension,
+  validateCustomerSearchQuery,
   validatePaymentCreationInput,
   validatePaymentNotes,
   validatePaymentRefundInput,
   validatePropertyDateRange,
   validateRefundReason,
+  validateSpecialRequests,
+  validateStaffAvailabilitySearchInput,
+  validateStaffBookingSearchInput,
   validateTransactionReference,
+  validateWalkInCustomerInput,
 } from "../src/utils/operations.ts";
 
 function makeRoom(
@@ -812,204 +831,6 @@ function makeExtendableBooking(overrides: Partial<StaffBooking> = {}): StaffBook
   };
 }
 
-test("booking extension eligibility, unit descriptors, and status/field rejection behave safely", () => {
-  // Checked-in hourly & full_day bookings are eligible
-  const hourly = makeExtendableBooking({ booking_type: "hourly" });
-  const fullDay = makeExtendableBooking({
-    booking_type: "full_day",
-    check_in_at: "2026-12-03T06:30:00Z",
-    check_out_at: "2026-12-04T06:30:00Z",
-    duration_units: 1,
-    unit_rate: 4500,
-    total_amount: 4500,
-  });
-
-  assert.equal(canExtendBooking(hourly), true);
-  assert.equal(getExtendBlockReason(hourly), null);
-  assert.deepEqual(getAllowedExtensionUnits(hourly), {
-    unit: "hours",
-    singularLabel: "hour",
-    pluralLabel: "hours",
-    maxUnits: MAX_BOOKING_EXTENSION_HOURS,
-    payloadKey: "extend_hours",
-  });
-
-  assert.equal(canExtendBooking(fullDay), true);
-  assert.equal(getExtendBlockReason(fullDay), null);
-  assert.deepEqual(getAllowedExtensionUnits(fullDay), {
-    unit: "days",
-    singularLabel: "day",
-    pluralLabel: "days",
-    maxUnits: MAX_BOOKING_EXTENSION_DAYS,
-    payloadKey: "extend_days",
-  });
-
-  // Non-checked_in statuses must be rejected with clear explanations
-  for (const blockedStatus of [
-    "pending",
-    "confirmed",
-    "checked_out",
-    "cancelled",
-    "no_show",
-  ] as const) {
-    const blocked = makeExtendableBooking({ status: blockedStatus });
-    assert.equal(canExtendBooking(blocked), false, `Expected ${blockedStatus} to be non-extendable`);
-    assert.ok(getExtendBlockReason(blocked));
-    assert.equal(validateBookingExtension(blocked, 1).valid, false);
-    assert.equal(calculateExtendedBookingPreview(blocked, 1), null);
-  }
-
-  // Unsupported booking type, missing/invalid timestamps, invalid duration/rate, and null booking fail safely
-  const badBookings = [
-    null,
-    undefined,
-    makeExtendableBooking({ booking_type: "weekly" as StaffBooking["booking_type"] }),
-    makeExtendableBooking({ check_in_at: null }),
-    makeExtendableBooking({ check_out_at: null }),
-    makeExtendableBooking({ check_in_at: "2026-12-03T10:00:00" }), // missing timezone offset
-    makeExtendableBooking({ check_out_at: "2026-12-03T10:00:00Z" }), // checkout == checkin
-    makeExtendableBooking({ check_out_at: "2026-12-03T09:00:00Z" }), // checkout < checkin
-    makeExtendableBooking({ check_out_at: "2026-12-03T11:30:00Z" }), // non-whole hour schedule
-    makeExtendableBooking({ duration_units: 0 }),
-    makeExtendableBooking({ unit_rate: -100 }),
-    makeExtendableBooking({ unit_rate: Number.NaN }),
-    makeExtendableBooking({ id: 0 }),
-  ];
-  for (const invalidBooking of badBookings) {
-    assert.equal(canExtendBooking(invalidBooking), false);
-    assert.ok(getExtendBlockReason(invalidBooking));
-    assert.equal(validateBookingExtension(invalidBooking, 1).valid, false);
-    assert.equal(calculateExtendedBookingPreview(invalidBooking, 1), null);
-  }
-
-  assert.equal(getAllowedExtensionUnits(null), null);
-  assert.equal(getAllowedExtensionUnits({ booking_type: "other" as StaffBooking["booking_type"] }), null);
-});
-
-test("validateBookingExtension enforces integer bounds, max caps, and payload variants safely", () => {
-  const hourly = makeExtendableBooking();
-  const fullDay = makeExtendableBooking({
-    booking_type: "full_day",
-    check_in_at: "2026-12-03T12:00:00+05:30",
-    check_out_at: "2026-12-04T12:00:00+05:30",
-    duration_units: 1,
-    unit_rate: 7000,
-    total_amount: 7000,
-  });
-
-  // Zero, negative, fractional, non-finite, non-number, and excessive values rejected without throwing
-  for (const invalidInput of [
-    0,
-    -1,
-    1.5,
-    Number.NaN,
-    Number.POSITIVE_INFINITY,
-    MAX_BOOKING_EXTENSION_HOURS + 1,
-    "2",
-    null,
-    undefined,
-    true,
-    {},
-    { extend_days: 1 }, // mismatched for hourly
-    { extend_hours: 1, extend_days: 1 },
-    { extend_hours: 1, check_out_at: "2026-12-03T13:00:00Z" },
-    { check_out_at: "2026-12-03T12:00:00Z" }, // equal to existing check_out_at
-    { check_out_at: "2026-12-03T11:00:00Z" }, // earlier than existing check_out_at
-    { check_out_at: "2026-12-03T12:30:00Z" }, // fractional half hour
-    { check_out_at: "2026-12-03T13:00:00" }, // missing timezone offset
-    {
-      check_out_at: "2026-12-03T13:00:00Z",
-      new_check_out_at: "2026-12-03T14:00:00Z",
-    },
-  ]) {
-    const res = validateBookingExtension(hourly, invalidInput);
-    assert.equal(res.valid, false);
-    assert.ok(res.error);
-    assert.equal(calculateExtendedBookingPreview(hourly, invalidInput), null);
-  }
-
-  // Full-day max cap and mismatched extend_hours rejected cleanly
-  assert.equal(validateBookingExtension(fullDay, MAX_BOOKING_EXTENSION_DAYS + 1).valid, false);
-  assert.equal(validateBookingExtension(fullDay, { extend_hours: 24 }).valid, false);
-  assert.equal(
-    validateBookingExtension(fullDay, { check_out_at: "2026-12-04T18:00:00+05:30" }).valid,
-    false
-  ); // 6h is not whole 24-hour day
-
-  // Currency max amount (INR 99,999,999.99) cap enforced
-  const highRateDay = makeExtendableBooking({
-    booking_type: "full_day",
-    check_in_at: "2026-12-03T12:00:00Z",
-    check_out_at: "2026-12-04T12:00:00Z",
-    duration_units: 1,
-    unit_rate: 50000000,
-    total_amount: 50000000,
-  });
-  const capFail = validateBookingExtension(highRateDay, 1);
-  assert.equal(capFail.valid, false);
-  assert.match(capFail.error ?? "", /maximum supported booking amount/i);
-  assert.equal(calculateExtendedBookingPreview(highRateDay, 1), null);
-});
-
-test("calculateExtendedBookingPreview preserves original unit_rate, avoids float drift, handles UTC/IST cleanly, and does not mutate booking", () => {
-  // 1. Hourly extension preserving original decimal unit_rate (899.99 -> exact paise total) & crossing IST midnight
-  const hourlyIst = makeExtendableBooking({
-    booking_type: "hourly",
-    check_in_at: "2026-12-03T17:00:00+05:30", // 11:30Z
-    check_out_at: "2026-12-03T19:00:00+05:30", // 13:30Z
-    duration_units: 2,
-    unit_rate: 899.99,
-    total_amount: 1799.98,
-  });
-  const originalSnapshot = JSON.stringify(hourlyIst);
-
-  const hourlyPreview = calculateExtendedBookingPreview(hourlyIst, 6);
-  assert.ok(hourlyPreview);
-  assert.equal(hourlyPreview.bookingId, 901);
-  assert.equal(hourlyPreview.unit, "hours");
-  assert.equal(hourlyPreview.extensionUnits, 6);
-  assert.equal(hourlyPreview.currentDurationUnits, 2);
-  assert.equal(hourlyPreview.projectedDurationUnits, 8);
-  assert.equal(hourlyPreview.currentCheckOutAt, "2026-12-03T13:30:00Z");
-  assert.equal(hourlyPreview.projectedCheckOutAt, "2026-12-03T19:30:00Z"); // 2026-12-04 01:00 IST
-  assert.equal(
-    hourlyPreview.projectedCheckOutLabel,
-    formatBookingDateTime("2026-12-03T19:30:00Z")
-  );
-  assert.equal(hourlyPreview.unitRate, 899.99);
-  assert.equal(hourlyPreview.additionalChargeEstimate, 5399.94); // 6 * 899.99 exact
-  assert.equal(hourlyPreview.projectedTotalAmount, 7199.92); // 8 * 899.99 exact
-  assert.deepEqual(hourlyPreview.payload, { extend_hours: 6 });
-  // Preview does NOT fabricate paid/refunded/outstanding fields and never mutates original booking
-  assert.equal("outstandingBalance" in hourlyPreview, false);
-  assert.equal("paidAmount" in hourlyPreview, false);
-  assert.equal(JSON.stringify(hourlyIst), originalSnapshot);
-
-  // 2. Full-day extension across UTC year rollover using explicit ExtendBookingPayload
-  const fullDayRollover = makeExtendableBooking({
-    id: 902,
-    booking_reference: "HGR-FD902",
-    booking_type: "full_day",
-    check_in_at: "2026-12-30T18:30:00Z", // 2026-12-31 00:00 IST
-    check_out_at: "2026-12-31T18:30:00Z", // 2027-01-01 00:00 IST
-    duration_units: 1,
-    unit_rate: 7000,
-    total_amount: 7000,
-  });
-
-  const dayPreview = calculateExtendedBookingPreview(fullDayRollover, { extend_days: 2 });
-  assert.ok(dayPreview);
-  assert.equal(dayPreview.unit, "days");
-  assert.equal(dayPreview.extensionUnits, 2);
-  assert.equal(dayPreview.projectedDurationUnits, 3);
-  assert.equal(dayPreview.projectedCheckOutAt, "2027-01-02T18:30:00Z"); // 2027-01-03 00:00 IST
-  assert.equal(dayPreview.additionalChargeEstimate, 14000);
-  assert.equal(dayPreview.projectedTotalAmount, 21000);
-  assert.deepEqual(dayPreview.payload, { extend_days: 2 });
-  assert.equal(fullDayRollover.duration_units, 1);
-  assert.equal(fullDayRollover.total_amount, 7000);
-});
-
 function makePaymentRecord(overrides: Partial<PaymentRecord> = {}): PaymentRecord {
   return {
     id: 401,
@@ -1472,4 +1293,595 @@ test("buildBookingReceiptSummary uses authoritative backend data cleanly, handle
     }),
     null
   );
+});
+
+const OWNER_SCOPE = resolveOperationsScope(
+  {
+    id: 1,
+    full_name: "Owner",
+    email: "owner@hotelhgrand.in",
+    phone: null,
+    role: "owner",
+    branch_id: null,
+    is_active: true,
+    created_at: null,
+  },
+  2
+);
+
+const OWNER_UNSCOPED = resolveOperationsScope(
+  {
+    id: 1,
+    full_name: "Owner",
+    email: "owner@hotelhgrand.in",
+    phone: null,
+    role: "owner",
+    branch_id: null,
+    is_active: true,
+    created_at: null,
+  },
+  null
+);
+
+const HYD_MANAGER_SCOPE = resolveOperationsScope({
+  id: 2,
+  full_name: "HYD Manager",
+  email: "hyd@hotelhgrand.in",
+  phone: null,
+  role: "branch_manager",
+  branch_id: 1,
+  is_active: true,
+  created_at: null,
+});
+
+const MISSING_BRANCH_MANAGER_SCOPE = resolveOperationsScope({
+  id: 3,
+  full_name: "Broken Manager",
+  email: "broken@hotelhgrand.in",
+  phone: null,
+  role: "branch_manager",
+  branch_id: null,
+  is_active: true,
+  created_at: null,
+});
+
+test("confirm, edit, cancel, and no-show lifecycle helpers enforce backend statuses and branch scopes", () => {
+  const statuses: StaffBooking["status"][] = [
+    "pending",
+    "confirmed",
+    "checked_in",
+    "checked_out",
+    "cancelled",
+    "no_show",
+  ];
+
+  for (const status of statuses) {
+    const booking = makeExtendableBooking({ branch_id: 1, status });
+
+    assert.equal(canConfirmBooking(booking, HYD_MANAGER_SCOPE), status === "pending");
+    assert.equal(
+      canEditBooking(booking, HYD_MANAGER_SCOPE),
+      status === "pending" || status === "confirmed"
+    );
+    assert.equal(
+      canCancelBooking(booking, HYD_MANAGER_SCOPE),
+      status === "pending" || status === "confirmed"
+    );
+    assert.equal(canMarkNoShowBooking(booking, HYD_MANAGER_SCOPE), status === "confirmed");
+
+    if (status !== "pending") {
+      assert.ok(getConfirmBookingBlockReason(booking));
+    }
+    if (status !== "pending" && status !== "confirmed") {
+      assert.ok(getEditBookingBlockReason(booking));
+      assert.ok(getCancelBookingBlockReason(booking));
+    }
+    if (status !== "confirmed") {
+      assert.ok(getMarkNoShowBlockReason(booking));
+    }
+  }
+
+  // Specific explanatory messages
+  assert.match(
+    getConfirmBookingBlockReason(makeExtendableBooking({ status: "confirmed" })) ?? "",
+    /already confirmed/i
+  );
+  assert.match(
+    getEditBookingBlockReason(makeExtendableBooking({ status: "checked_in" })) ?? "",
+    /Checked-in stays cannot be edited in software/i
+  );
+  assert.match(
+    getCancelBookingBlockReason(makeExtendableBooking({ status: "checked_in" })) ?? "",
+    /check out/i
+  );
+  assert.match(
+    getMarkNoShowBlockReason(makeExtendableBooking({ status: "pending" })) ?? "",
+    /confirmed before/i
+  );
+
+  // Branch-manager cross-branch denial & missing assigned branch guard
+  const branchTwoPending = makeExtendableBooking({ branch_id: 2, status: "pending" });
+  const branchTwoConfirmed = makeExtendableBooking({ branch_id: 2, status: "confirmed" });
+
+  assert.equal(canConfirmBooking(branchTwoPending, OWNER_UNSCOPED), true);
+  assert.equal(canConfirmBooking(branchTwoPending, HYD_MANAGER_SCOPE), false);
+  assert.match(getConfirmBookingBlockReason(branchTwoPending, HYD_MANAGER_SCOPE) ?? "", /assigned branch/i);
+  assert.equal(canEditBooking(branchTwoConfirmed, HYD_MANAGER_SCOPE), false);
+  assert.equal(canCancelBooking(branchTwoConfirmed, HYD_MANAGER_SCOPE), false);
+  assert.equal(canMarkNoShowBooking(branchTwoConfirmed, HYD_MANAGER_SCOPE), false);
+
+  assert.equal(
+    canConfirmBooking(makeExtendableBooking({ branch_id: 1, status: "pending" }), MISSING_BRANCH_MANAGER_SCOPE),
+    false
+  );
+  assert.match(
+    getEditBookingBlockReason(
+      makeExtendableBooking({ branch_id: 1, status: "confirmed" }),
+      MISSING_BRANCH_MANAGER_SCOPE
+    ) ?? "",
+    /authorized branch scope/i
+  );
+});
+
+test("customer search, walk-in customer validation, and booking search helpers never accept or emit passwords", () => {
+  assert.deepEqual(validateCustomerSearchQuery(undefined), { valid: true, value: "", error: null });
+  assert.deepEqual(validateCustomerSearchQuery("  ananya "), {
+    valid: true,
+    value: "ananya",
+    error: null,
+  });
+  assert.equal(validateCustomerSearchQuery("x".repeat(MAX_CUSTOMER_SEARCH_LENGTH + 1)).valid, false);
+  assert.equal(validateCustomerSearchQuery(123).valid, false);
+
+  const validWalkIn = validateWalkInCustomerInput({
+    fullName: "  Vikram Rao ",
+    email: "  VIKRAM.RAO@Example.com ",
+    phone: " +91-9876543210 ",
+  });
+  assert.equal(validWalkIn.valid, true);
+  assert.deepEqual(validWalkIn.payload, {
+    full_name: "Vikram Rao",
+    email: "vikram.rao@example.com",
+    phone: "+919876543210",
+  });
+  assert.equal("password" in (validWalkIn.payload ?? {}), false);
+  assert.equal("password_hash" in (validWalkIn.payload ?? {}), false);
+
+  const validLocalWalkIn = validateWalkInCustomerInput({
+    fullName: "Vikram Local",
+    email: "vikram.local@example.com",
+    phone: "98765 43210",
+    phoneCountry: "IN",
+  });
+  assert.equal(validLocalWalkIn.valid, true);
+  assert.deepEqual(validLocalWalkIn.payload, {
+    full_name: "Vikram Local",
+    email: "vikram.local@example.com",
+    phone: "+919876543210",
+    phone_country: "IN",
+  });
+
+  const ambiguousWalkIn = validateWalkInCustomerInput({
+    fullName: "Ambiguous Guest",
+    email: "ambig@example.com",
+    phone: "0919876543210",
+    phoneCountry: "IN",
+  });
+  assert.equal(ambiguousWalkIn.valid, false);
+  assert.match(ambiguousWalkIn.errors.phone ?? "", /\+91/);
+
+  const badWalkIn = validateWalkInCustomerInput({
+    fullName: "   ",
+    email: "not-an-email",
+    phone: "123",
+  });
+  assert.equal(badWalkIn.valid, false);
+  assert.equal(badWalkIn.payload, null);
+  assert.ok(badWalkIn.errors.fullName);
+  assert.ok(badWalkIn.errors.email);
+  assert.ok(badWalkIn.errors.phone);
+
+  // Staff booking search validation
+  assert.equal(validateStaffBookingSearchInput({ q: "HGR-123" }).valid, true);
+  assert.equal(
+    validateStaffBookingSearchInput({ q: "x".repeat(MAX_BOOKING_SEARCH_LENGTH + 1) }).valid,
+    false
+  );
+  assert.equal(
+    validateStaffBookingSearchInput({ bookingReference: "R".repeat(MAX_BOOKING_REFERENCE_LENGTH + 1) }).valid,
+    false
+  );
+  assert.equal(
+    validateStaffBookingSearchInput({ checkInFrom: "2026-12-10", checkInTo: "2026-12-05" }).valid,
+    false
+  );
+
+  // Special requests rules
+  assert.deepEqual(validateSpecialRequests("   "), { valid: true, value: null, error: null });
+  assert.deepEqual(validateSpecialRequests("  Quiet room "), {
+    valid: true,
+    value: "Quiet room",
+    error: null,
+  });
+  assert.equal(
+    validateSpecialRequests("a".repeat(MAX_SPECIAL_REQUESTS_LENGTH + 1)).valid,
+    false
+  );
+});
+
+test("buildCreateStaffBookingPayload enforces branch scope, IDs, dates, sources, and excludes totals", () => {
+  assert.deepEqual(STAFF_BOOKING_SOURCES, ["offline", "walk_in"]);
+
+  // Valid hourly walk-in booking by HYD branch manager
+  const hourlyWalkIn = buildCreateStaffBookingPayload({
+    scope: HYD_MANAGER_SCOPE,
+    userId: 12,
+    branchId: 1,
+    roomId: 105,
+    bookingType: "hourly",
+    bookingSource: "walk_in",
+    checkInLocal: "2026-12-05T10:00:00+05:30",
+    checkOutLocal: "2026-12-05T13:00:00+05:30",
+    guestCount: 2,
+    specialRequests: "  Top floor preferred  ",
+    minBookingHours: 1,
+    maxOccupancy: 3,
+  });
+  assert.equal(hourlyWalkIn.valid, true);
+  assert.ok(hourlyWalkIn.payload);
+  assert.equal(hourlyWalkIn.payload.user_id, 12);
+  assert.equal(hourlyWalkIn.payload.branch_id, 1);
+  assert.equal(hourlyWalkIn.payload.room_id, 105);
+  assert.equal(hourlyWalkIn.payload.booking_type, "hourly");
+  assert.equal(hourlyWalkIn.payload.booking_source, "walk_in");
+  assert.equal(hourlyWalkIn.payload.guest_count, 2);
+  assert.equal(hourlyWalkIn.payload.special_requests, "Top floor preferred");
+  assert.match(hourlyWalkIn.payload.check_in_at, /Z$/);
+  assert.match(hourlyWalkIn.payload.check_out_at, /Z$/);
+  assert.equal("total_amount" in hourlyWalkIn.payload, false);
+  assert.equal("unit_rate" in hourlyWalkIn.payload, false);
+  assert.equal("duration_units" in hourlyWalkIn.payload, false);
+  assert.equal("status" in hourlyWalkIn.payload, false);
+
+  // Valid full_day offline booking by owner selecting branch 2
+  const fullDayOffline = buildCreateStaffBookingPayload({
+    scope: OWNER_SCOPE,
+    userId: 44,
+    branchId: 2,
+    roomId: 201,
+    bookingType: "full_day",
+    bookingSource: "offline",
+    checkInLocal: "2026-12-10T14:00:00+05:30",
+    checkOutLocal: "2026-12-12T14:00:00+05:30",
+    guestCount: "2",
+    specialRequests: "   ",
+  });
+  assert.equal(fullDayOffline.valid, true);
+  assert.equal(fullDayOffline.payload?.branch_id, 2);
+  assert.equal(fullDayOffline.payload?.booking_source, "offline");
+  assert.equal(fullDayOffline.payload?.special_requests, undefined);
+
+  // Owner without selected branch
+  assert.equal(
+    buildCreateStaffBookingPayload({
+      scope: OWNER_UNSCOPED,
+      userId: 12,
+      branchId: null,
+      roomId: 105,
+      bookingType: "hourly",
+      bookingSource: "walk_in",
+      checkInLocal: "2026-12-05T10:00:00+05:30",
+      checkOutLocal: "2026-12-05T12:00:00+05:30",
+      guestCount: 1,
+    }).valid,
+    false
+  );
+
+  // Branch manager cross-branch and missing-branch rejection
+  const crossBranch = buildCreateStaffBookingPayload({
+    scope: HYD_MANAGER_SCOPE,
+    userId: 12,
+    branchId: 2,
+    roomId: 201,
+    bookingType: "hourly",
+    bookingSource: "offline",
+    checkInLocal: "2026-12-05T10:00:00+05:30",
+    checkOutLocal: "2026-12-05T12:00:00+05:30",
+    guestCount: 1,
+  });
+  assert.equal(crossBranch.valid, false);
+  assert.match(crossBranch.error ?? "", /assigned branch/i);
+
+  assert.equal(
+    buildCreateStaffBookingPayload({
+      scope: MISSING_BRANCH_MANAGER_SCOPE,
+      userId: 12,
+      branchId: 1,
+      roomId: 101,
+      bookingType: "hourly",
+      bookingSource: "offline",
+      checkInLocal: "2026-12-05T10:00:00+05:30",
+      checkOutLocal: "2026-12-05T12:00:00+05:30",
+      guestCount: 1,
+    }).valid,
+    false
+  );
+
+  // Invalid IDs, guest count, booking source, and invalid/reversed dates
+  const baseValid = {
+    scope: HYD_MANAGER_SCOPE,
+    userId: 12,
+    branchId: 1,
+    roomId: 101,
+    bookingType: "hourly" as const,
+    bookingSource: "walk_in" as const,
+    checkInLocal: "2026-12-05T10:00:00+05:30",
+    checkOutLocal: "2026-12-05T13:00:00+05:30",
+    guestCount: 2,
+    minBookingHours: 2,
+    maxOccupancy: 3,
+  };
+
+  assert.equal(buildCreateStaffBookingPayload({ ...baseValid, userId: null }).valid, false);
+  assert.equal(buildCreateStaffBookingPayload({ ...baseValid, userId: 0 }).valid, false);
+  assert.equal(buildCreateStaffBookingPayload({ ...baseValid, roomId: undefined }).valid, false);
+  assert.equal(buildCreateStaffBookingPayload({ ...baseValid, roomId: -2 }).valid, false);
+  assert.equal(buildCreateStaffBookingPayload({ ...baseValid, branchId: 0 }).valid, false);
+  assert.equal(buildCreateStaffBookingPayload({ ...baseValid, guestCount: 0 }).valid, false);
+  assert.equal(buildCreateStaffBookingPayload({ ...baseValid, guestCount: 4 }).valid, false);
+  assert.equal(buildCreateStaffBookingPayload({ ...baseValid, guestCount: 1.5 }).valid, false);
+  assert.equal(buildCreateStaffBookingPayload({ ...baseValid, bookingSource: "online" }).valid, false);
+  assert.equal(
+    buildCreateStaffBookingPayload({
+      ...baseValid,
+      checkInLocal: "2026-12-05T14:00:00+05:30",
+      checkOutLocal: "2026-12-05T12:00:00+05:30",
+    }).valid,
+    false
+  );
+  assert.equal(
+    buildCreateStaffBookingPayload({
+      ...baseValid,
+      checkInLocal: "invalid-date",
+    }).valid,
+    false
+  );
+  assert.equal(
+    buildCreateStaffBookingPayload({
+      ...baseValid,
+      checkInLocal: "2026-12-05T10:00:00+05:30",
+      checkOutLocal: "2026-12-05T11:00:00+05:30",
+    }).valid,
+    false
+  );
+});
+
+test("buildUpdateStaffBookingPayload excludes immutable fields and validates editable changes", () => {
+  const confirmedBooking = makeExtendableBooking({
+    id: 77,
+    branch_id: 1,
+    room_id: 105,
+    user_id: 12,
+    booking_type: "hourly",
+    booking_source: "offline",
+    status: "confirmed",
+    check_in_at: "2026-12-05T04:30:00+00:00",
+    check_out_at: "2026-12-05T07:30:00+00:00",
+    guest_count: 2,
+    special_requests: null,
+  });
+
+  const unchanged = buildUpdateStaffBookingPayload({
+    booking: confirmedBooking,
+    scope: HYD_MANAGER_SCOPE,
+    guestCount: 2,
+    specialRequests: "",
+  });
+  assert.equal(unchanged.valid, true);
+  assert.equal(unchanged.hasChanges, false);
+
+  const edited = buildUpdateStaffBookingPayload({
+    booking: confirmedBooking,
+    scope: HYD_MANAGER_SCOPE,
+    guestCount: 3,
+    specialRequests: "Add extra pillow",
+    maxOccupancy: 4,
+  });
+  assert.equal(edited.valid, true);
+  assert.equal(edited.hasChanges, true);
+  assert.ok(edited.payload);
+  assert.deepEqual(Object.keys(edited.payload).sort(), [
+    "guest_count",
+    "special_requests",
+  ]);
+  assert.equal("booking_type" in edited.payload, false);
+  assert.equal("check_in_at" in edited.payload, false);
+  assert.equal("check_out_at" in edited.payload, false);
+  assert.equal("user_id" in edited.payload, false);
+  assert.equal("room_id" in edited.payload, false);
+  assert.equal("branch_id" in edited.payload, false);
+  assert.equal("status" in edited.payload, false);
+  assert.equal("booking_source" in edited.payload, false);
+  assert.equal("total_amount" in edited.payload, false);
+
+  // Checked-in booking cannot use PUT update helper
+  const checkedInBlocked = buildUpdateStaffBookingPayload({
+    booking: makeExtendableBooking({ status: "checked_in", branch_id: 1 }),
+    scope: HYD_MANAGER_SCOPE,
+    guestCount: 2,
+  });
+  assert.equal(checkedInBlocked.valid, false);
+});
+
+test("staff availability search and response formatting helpers preserve branch scope and server estimates", () => {
+  const searchCheck = validateStaffAvailabilitySearchInput({
+    scope: HYD_MANAGER_SCOPE,
+    branchId: 1,
+    bookingType: "hourly",
+    checkInLocal: "2026-12-05T10:00:00+05:30",
+    checkOutLocal: "2026-12-05T13:00:00+05:30",
+    guestCountInput: 2,
+    isAc: true,
+  });
+  assert.equal(searchCheck.valid, true);
+  assert.equal(searchCheck.params?.branch_id, 1);
+  assert.equal(searchCheck.params?.guest_count, 2);
+  assert.equal(searchCheck.params?.is_ac, true);
+
+  assert.equal(
+    validateStaffAvailabilitySearchInput({
+      scope: HYD_MANAGER_SCOPE,
+      branchId: 2,
+      bookingType: "hourly",
+      checkInLocal: "2026-12-05T10:00:00+05:30",
+      checkOutLocal: "2026-12-05T13:00:00+05:30",
+      guestCountInput: 2,
+    }).valid,
+    false
+  );
+
+  const availResponse: PublicAvailabilityResponse = {
+    check_in_at: "2026-12-05T04:30:00Z",
+    check_out_at: "2026-12-05T07:30:00Z",
+    branch_id: 1,
+    booking_type: "hourly",
+    available_count: 2,
+    available_rooms: [
+      {
+        id: 101,
+        branch_id: 1,
+        category_id: 1,
+        room_number: "101",
+        floor: 1,
+        is_ac: true,
+        amenities: ["Wi-Fi"],
+        effective_hourly_rate: 750,
+        effective_full_day_rate: 4500,
+        effective_min_booking_hours: 1,
+        effective_max_occupancy: 2,
+        booking_type: "hourly",
+        duration_units: 3,
+        unit_rate: 750,
+        estimated_total: 2250,
+      },
+      {
+        id: 202,
+        branch_id: 2,
+        category_id: 2,
+        room_number: "202",
+        floor: 2,
+        is_ac: true,
+        amenities: [],
+        effective_hourly_rate: 900,
+        effective_full_day_rate: 5200,
+        effective_min_booking_hours: 1,
+        effective_max_occupancy: 2,
+      } as PublicAvailableRoom,
+    ],
+  };
+
+  const scopedRooms = extractSelectableAvailableRooms(availResponse, { branchId: 1 });
+  assert.equal(scopedRooms.length, 1);
+  assert.equal(scopedRooms[0]?.id, 101);
+
+  const summary = formatAvailableRoomEstimateSummary(scopedRooms[0]);
+  assert.ok(summary);
+  assert.equal(summary.isEstimate, true);
+  assert.equal(summary.durationLabel, "3 hrs");
+  assert.equal(summary.estimatedTotal, 2250);
+  assert.equal(summary.estimatedTotalFormatted, formatInr(2250));
+  assert.match(summary.unitRateFormatted, /\/ hr$/);
+
+  // Never derives a client estimatedTotal when server omits estimated_total
+  const unpricedRoom = availResponse.available_rooms[1];
+  const noServerEstimate = formatAvailableRoomEstimateSummary(unpricedRoom, "full_day");
+  assert.ok(noServerEstimate);
+  assert.equal(noServerEstimate.estimatedTotal, null);
+  assert.equal(noServerEstimate.estimatedTotalFormatted, "—");
+});
+
+test("Stage 2C IST datetime helpers round-trip reliably and reject invalid calendar dates", () => {
+  // IST (+05:30) conversion & UTC rollover
+  assert.equal(isoToPropertyDateTimeLocal("2026-12-05T04:30:00+00:00"), "2026-12-05T10:00");
+  assert.equal(isoToPropertyDateTimeLocal("2026-12-05T20:00:00+00:00"), "2026-12-06T01:30");
+  assert.equal(isoToPropertyDateTimeLocal(null), "");
+  assert.equal(isoToPropertyDateTimeLocal("not-a-timestamp"), "");
+
+  assert.equal(propertyDateTimeLocalToIsoUtc("2026-12-05T10:00"), "2026-12-05T04:30:00Z");
+  assert.equal(propertyDateTimeLocalToIsoUtc("2026-12-06T01:30"), "2026-12-05T20:00:00Z");
+  assert.equal(propertyDateTimeLocalToIsoUtc("2024-02-29T10:00"), "2024-02-29T04:30:00Z");
+
+  // Reject impossible calendar dates (regression guard against JS Date rollover)
+  assert.equal(propertyDateTimeLocalToIsoUtc("2026-02-29T10:00"), null);
+  assert.equal(propertyDateTimeLocalToIsoUtc("2026-04-31T10:00"), null);
+  assert.equal(propertyDateTimeLocalToIsoUtc("2026-13-01T10:00"), null);
+  assert.equal(propertyDateTimeLocalToIsoUtc(""), null);
+});
+
+test("Stage 2C excludeBookingId validation and booking edit fieldErrors (guest count & special requests)", () => {
+  const withExclude = validateStaffAvailabilitySearchInput({
+    scope: HYD_MANAGER_SCOPE,
+    branchId: 1,
+    bookingType: "hourly",
+    checkInLocal: "2026-12-05T10:00",
+    checkOutLocal: "2026-12-05T13:00",
+    guestCountInput: 2,
+    excludeBookingId: 77,
+  });
+  assert.equal(withExclude.valid, true);
+  assert.equal(withExclude.params?.exclude_booking_id, 77);
+  assert.equal(withExclude.params?.check_in_at, "2026-12-05T04:30:00Z");
+  assert.equal(withExclude.params?.check_out_at, "2026-12-05T07:30:00Z");
+
+  assert.equal(
+    validateStaffAvailabilitySearchInput({
+      scope: HYD_MANAGER_SCOPE,
+      branchId: 1,
+      bookingType: "hourly",
+      checkInLocal: "2026-12-05T10:00",
+      checkOutLocal: "2026-12-05T13:00",
+      guestCountInput: 2,
+      excludeBookingId: 0,
+    }).valid,
+    false
+  );
+
+  const pendingBooking = makeExtendableBooking({
+    id: 77,
+    branch_id: 1,
+    status: "pending",
+    booking_type: "hourly",
+    check_in_at: "2026-12-05T04:30:00+00:00",
+    check_out_at: "2026-12-05T07:30:00+00:00",
+    guest_count: 2,
+    special_requests: "Near elevator",
+  });
+
+  // Changing only guest count + clearing special requests builds exact PUT payload without schedule fields
+  const guestAndReqOnly = buildUpdateStaffBookingPayload({
+    booking: pendingBooking,
+    scope: HYD_MANAGER_SCOPE,
+    guestCount: 3,
+    specialRequests: "   ",
+    maxOccupancy: 4,
+  });
+  assert.equal(guestAndReqOnly.valid, true);
+  assert.equal(guestAndReqOnly.hasChanges, true);
+  assert.deepEqual(guestAndReqOnly.payload, {
+    guest_count: 3,
+    special_requests: null,
+  });
+  assert.deepEqual(guestAndReqOnly.fieldErrors, {});
+
+  // Field-level error population
+  const badEdit = buildUpdateStaffBookingPayload({
+    booking: pendingBooking,
+    scope: HYD_MANAGER_SCOPE,
+    guestCount: 9,
+    specialRequests: "x".repeat(MAX_SPECIAL_REQUESTS_LENGTH + 1),
+    maxOccupancy: 4,
+  });
+  assert.equal(badEdit.valid, false);
+  assert.ok(badEdit.fieldErrors.guestCount);
+  assert.ok(badEdit.fieldErrors.specialRequests);
 });

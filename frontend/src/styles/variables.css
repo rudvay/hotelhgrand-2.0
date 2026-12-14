@@ -1,31 +1,51 @@
 :root {
-  /* Brand Palette */
-  --color-navy: #142d4e;
-  --color-navy-hover: #1b3b66;
-  --color-navy-deep: #0d1f37;
-  --color-gold: #c5a46d;
-  --color-gold-strong: #b18b4e;
-  --color-gold-text: #856633;
-  --color-gold-soft: rgba(197, 164, 109, 0.14);
+  /* Brand Identity: Sanctuary Forest-Teal, Smoked Slate & Burnished Terracotta-Copper */
+  --color-primary: #0f3d3e;
+  --color-primary-hover: #175354;
+  --color-primary-deep: #092526;
+  --color-primary-soft: rgba(15, 61, 62, 0.1);
+  --color-secondary: #223033;
 
-  /* Surfaces & Text (Light Theme Default) */
-  --color-bg: #f6f7f9;
+  --color-accent: #d49144;
+  --color-accent-strong: #ba792e;
+  --color-accent-text: #8a4a12;
+  --color-accent-on-dark: #edb876;
+  --color-accent-soft: rgba(212, 145, 68, 0.14);
+
+  /* Semantic Token Aliases (preserve existing component hook names) */
+  --color-navy: var(--color-primary);
+  --color-navy-hover: var(--color-primary-hover);
+  --color-navy-deep: var(--color-primary-deep);
+  --color-gold: var(--color-accent);
+  --color-gold-strong: var(--color-accent-strong);
+  --color-gold-text: var(--color-accent-text);
+  --color-gold-soft: var(--color-accent-soft);
+
+  /* Surfaces & Typography Colors (Light Theme Default - Sunlit Limestone) */
+  --color-bg: #faf8f3;
   --color-surface: #ffffff;
-  --color-surface-muted: #eef1f5;
+  --color-surface-muted: #f2eee5;
   --color-surface-elevated: #ffffff;
-  --color-text: #102033;
-  --color-text-secondary: #4b5c72;
-  --color-text-muted: #66788e;
-  --color-border: #dce2ea;
-  --color-border-strong: #c4cfdc;
+  --color-hero-start: #082223;
+  --color-hero-mid: #0f3d3e;
+  --color-hero-end: #175455;
+  --color-overlay: rgba(9, 37, 38, 0.64);
+
+  --color-text: #162022;
+  --color-text-secondary: #435355;
+  --color-text-muted: #607072;
+  --color-border: #e4ddd0;
+  --color-border-strong: #c9bfae;
 
   /* Semantic Status Colors */
-  --color-success: #16a36a;
-  --color-success-soft: rgba(22, 163, 106, 0.12);
-  --color-warning: #e9a23b;
-  --color-warning-soft: rgba(233, 162, 59, 0.14);
-  --color-danger: #dc5252;
-  --color-danger-soft: rgba(220, 82, 82, 0.12);
+  --color-success: #16794f;
+  --color-success-soft: rgba(22, 121, 79, 0.12);
+  --color-warning: #c57a19;
+  --color-warning-soft: rgba(197, 122, 25, 0.14);
+  --color-danger: #c23c3c;
+  --color-danger-soft: rgba(194, 60, 60, 0.12);
+  --color-info: #15658a;
+  --color-info-soft: rgba(21, 101, 138, 0.12);
 
   /* Typography */
   --font-sans: "Inter", "Manrope", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -42,47 +62,59 @@
   --space-8: 64px;
   --space-10: 80px;
 
-  /* Radii (10px - 16px core system) */
+  /* Corner Radii (10px - 16px core system) */
   --radius-sm: 10px;
   --radius-md: 12px;
   --radius-lg: 16px;
   --radius-pill: 9999px;
 
   /* Elevation */
-  --shadow-sm: 0 2px 8px rgba(20, 45, 78, 0.05);
-  --shadow-md: 0 10px 28px rgba(20, 45, 78, 0.08);
-  --shadow-lg: 0 20px 44px rgba(13, 31, 55, 0.12);
+  --shadow-sm: 0 2px 8px rgba(15, 61, 62, 0.05);
+  --shadow-md: 0 10px 28px rgba(15, 61, 62, 0.09);
+  --shadow-lg: 0 20px 44px rgba(9, 37, 38, 0.14);
 
-  /* Motion */
-  --transition-fast: 160ms cubic-bezier(0.22, 1, 0.36, 1);
-  --transition-base: 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  /* Motion (150ms - 220ms responsive feel) */
+  --transition-fast: 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  --transition-base: 210ms cubic-bezier(0.22, 1, 0.36, 1);
 
   /* Layout */
-  --container-max: 1200px;
-  --header-height: 72px;
+  --container-max: 1240px;
+  --header-height: 76px;
+  --sidebar-width: 268px;
 }
 
 [data-theme="dark"] {
-  --color-bg: #0b1523;
-  --color-surface: #112036;
-  --color-surface-muted: #172b47;
-  --color-surface-elevated: #142640;
-  --color-text: #f3f6fa;
-  --color-text-secondary: #c1cde0;
-  --color-text-muted: #93a6c2;
-  --color-border: #233958;
-  --color-border-strong: #324f78;
+  --color-bg: #0c1416;
+  --color-surface: #131e21;
+  --color-surface-muted: #1a282b;
+  --color-surface-elevated: #1e2e32;
+  --color-hero-start: #071617;
+  --color-hero-mid: #0d2b2c;
+  --color-hero-end: #133d3e;
+  --color-overlay: rgba(7, 17, 19, 0.78);
 
-  --color-navy: #1c3d68;
-  --color-navy-hover: #244d82;
-  --color-gold-text: #dec08c;
-  --color-gold-soft: rgba(197, 164, 109, 0.18);
+  --color-text: #f5f2eb;
+  --color-text-secondary: #c6d0d2;
+  --color-text-muted: #90a1a4;
+  --color-border: #26393e;
+  --color-border-strong: #375056;
 
-  --color-success-soft: rgba(22, 163, 106, 0.2);
-  --color-warning-soft: rgba(233, 162, 59, 0.2);
-  --color-danger-soft: rgba(220, 82, 82, 0.2);
+  --color-primary: #1b5d5f;
+  --color-primary-hover: #237476;
+  --color-primary-deep: #0c2324;
+  --color-primary-soft: rgba(27, 93, 95, 0.22);
 
-  --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.25);
-  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.35);
-  --shadow-lg: 0 24px 48px rgba(0, 0, 0, 0.45);
+  --color-accent: #df9d52;
+  --color-accent-strong: #edb471;
+  --color-accent-text: #edb876;
+  --color-accent-soft: rgba(223, 157, 82, 0.18);
+
+  --color-success-soft: rgba(22, 121, 79, 0.22);
+  --color-warning-soft: rgba(197, 122, 25, 0.22);
+  --color-danger-soft: rgba(194, 60, 60, 0.22);
+  --color-info-soft: rgba(21, 101, 138, 0.22);
+
+  --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.38);
+  --shadow-lg: 0 24px 48px rgba(0, 0, 0, 0.5);
 }

@@ -173,8 +173,19 @@ class TestCustomersAPI(unittest.TestCase):
         )
 
     def test_search_customers_by_name_email_phone_pagination_and_privacy(self):
-        # Global customer list excludes owner, managers, and inactive customer accounts
-        list_resp = self.client.get("/api/customers", headers=self._auth(self.hyd_tok))
+        # Empty or single-character search must NOT expose the full customer PII directory
+        for empty_qs in ("", "?q=", "?q=%20%20", "?q=a"):
+            empty_resp = self.client.get(
+                f"/api/customers{empty_qs}",
+                headers=self._auth(self.hyd_tok),
+            )
+            self.assertEqual(empty_resp.status_code, 200)
+            empty_body = empty_resp.get_json()
+            self.assertEqual(empty_body["customers"], [])
+            self.assertEqual(empty_body["pagination"]["total"], 0)
+
+        # Meaningful customer search excludes owner, managers, and inactive customer accounts
+        list_resp = self.client.get("/api/customers?q=@example.com", headers=self._auth(self.hyd_tok))
         self.assertEqual(list_resp.status_code, 200)
         body = list_resp.get_json()
         emails = {c["email"] for c in body["customers"]}
@@ -223,15 +234,15 @@ class TestCustomersAPI(unittest.TestCase):
 
         # SQL LIKE wildcard characters are treated literally (do not match everyone)
         wildcard = self.client.get(
-            "/api/customers?q=%25",
+            "/api/customers?q=%25%25",
             headers=self._auth(self.hyd_tok),
         )
         self.assertEqual(wildcard.status_code, 200)
         self.assertEqual(wildcard.get_json()["customers"], [])
 
-        # Pagination: page=1, limit=2 and page=2, limit=2
+        # Pagination: page=1, limit=2 and page=2, limit=2 with meaningful query
         p1 = self.client.get(
-            "/api/customers?page=1&limit=2",
+            "/api/customers?q=@example.com&page=1&limit=2",
             headers=self._auth(self.owner_tok),
         ).get_json()
         self.assertEqual(len(p1["customers"]), 2)
@@ -247,7 +258,7 @@ class TestCustomersAPI(unittest.TestCase):
             },
         )
         p2 = self.client.get(
-            "/api/customers?page=2&limit=2",
+            "/api/customers?q=@example.com&page=2&limit=2",
             headers=self._auth(self.owner_tok),
         ).get_json()
         self.assertEqual(len(p2["customers"]), 1)
@@ -285,17 +296,18 @@ class TestCustomersAPI(unittest.TestCase):
         cust_payload = body["customer"]
         self.assertEqual(cust_payload["full_name"], "Walkin Vikram")
         self.assertEqual(cust_payload["email"], "vikram.walkin@example.com")
-        self.assertEqual(cust_payload["phone"], "+91-9811122233")
+        self.assertEqual(cust_payload["phone"], "+919811122233")
         self.assertTrue(cust_payload["is_active"])
         self.assertNotIn("password", cust_payload)
         self.assertNotIn("password_hash", cust_payload)
         self.assertNotIn("role", cust_payload)
         self.assertNotIn("branch_id", cust_payload)
 
-        # DB row forces role='customer', branch_id=None, and hashes supplied password
+        # DB row forces role='customer', branch_id=None, stores canonical E.164, and hashes password
         db_user = db.session.get(User, cust_payload["id"])
         self.assertEqual(db_user.role, "customer")
         self.assertIsNone(db_user.branch_id)
+        self.assertEqual(db_user.phone_e164, "+919811122233")
         self.assertTrue(db_user.is_active)
         self.assertTrue(db_user.password_hash)
         self.assertTrue(db_user.check_password("StrongPass123!"))
@@ -362,25 +374,97 @@ class TestCustomersAPI(unittest.TestCase):
         )
         self.assertEqual(branch_esc.status_code, 403)
 
-        # Missing password rejected with 400 and does not create a customer record
-        for idx, missing_pw_payload in enumerate(
+        # Omitting password or passing password=None succeeds without inventing a password hash
+        for idx, (actor_tok, walkin_payload) in enumerate(
+            (
+                (
+                    self.owner_tok,
+                    {
+                        "full_name": "Owner Walkin",
+                        "email": "Owner.Walkin@Example.com",
+                        "phone": "+91-9833300001",
+                    },
+                ),
+                (
+                    self.hyd_tok,
+                    {
+                        "full_name": "Manager Walkin",
+                        "email": "mgr.walkin@example.com",
+                        "phone": "+91-9833300002",
+                        "password": None,
+                    },
+                ),
+            ),
+            start=1,
+        ):
+            pwless_resp = self.client.post(
+                "/api/customers",
+                headers=self._auth(actor_tok),
+                json=walkin_payload,
+            )
+            self.assertEqual(pwless_resp.status_code, 201)
+            pwless_data = pwless_resp.get_json()["customer"]
+            self.assertNotIn("password", pwless_data)
+            self.assertNotIn("password_hash", pwless_data)
+            self.assertNotIn("role", pwless_data)
+            self.assertNotIn("branch_id", pwless_data)
+
+            db_pwless = db.session.get(User, pwless_data["id"])
+            self.assertIsNotNone(db_pwless)
+            self.assertEqual(db_pwless.role, "customer")
+            self.assertIsNone(db_pwless.branch_id)
+            self.assertTrue(db_pwless.is_active)
+            self.assertIsNone(db_pwless.password_hash)
+
+            # Passwordless walk-in account cannot log in (401 without revealing passwordless status)
+            pwless_login = self.client.post(
+                "/api/auth/login",
+                json={"email": pwless_data["email"], "password": "AnyPassword123!"},
+            )
+            self.assertEqual(pwless_login.status_code, 401)
+            self.assertEqual(pwless_login.get_json()["error"], "invalid_credentials")
+            self.assertNotIn("access_token", pwless_login.get_json())
+
+        # Duplicate email/phone check still blocks passwordless customer conflicts
+        self.assertEqual(
+            self.client.post(
+                "/api/customers",
+                headers=self._auth(self.blr_tok),
+                json={
+                    "full_name": "Dup Walkin Email",
+                    "email": "OWNER.WALKIN@example.com",
+                    "phone": "+91-9833300099",
+                },
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/customers",
+                headers=self._auth(self.blr_tok),
+                json={
+                    "full_name": "Dup Walkin Phone",
+                    "email": "unique.walkin@example.com",
+                    "phone": "+91-9833300002",
+                },
+            ).status_code,
+            409,
+        )
+
+        # Invalid supplied password (empty, whitespace-short, non-string, >128) rejected with 400
+        for idx, bad_pw_payload in enumerate(
             (
                 {
-                    "full_name": "Missing Password",
-                    "email": "missingpw1@example.com",
-                    "phone": "+91-9833300001",
-                },
-                {
-                    "full_name": "Null Password",
-                    "email": "missingpw2@example.com",
-                    "phone": "+91-9833300002",
-                    "password": None,
-                },
-                {
                     "full_name": "Empty Password",
-                    "email": "missingpw3@example.com",
+                    "email": "badpw1@example.com",
                     "phone": "+91-9833300003",
                     "password": "",
+                },
+                {
+                    "full_name": "Non-String Password",
+                    "email": "badpw2@example.com",
+                    "phone": "+91-9833300004",
+                    "password": 12345678,
                 },
             ),
             start=1,
@@ -388,13 +472,13 @@ class TestCustomersAPI(unittest.TestCase):
             miss_resp = self.client.post(
                 "/api/customers",
                 headers=self._auth(self.hyd_tok),
-                json=missing_pw_payload,
+                json=bad_pw_payload,
             )
             self.assertEqual(miss_resp.status_code, 400)
             self.assertEqual(miss_resp.get_json()["error"], "validation_error")
             self.assertIsNone(
                 db.session.execute(
-                    db.select(User).where(User.email == f"missingpw{idx}@example.com")
+                    db.select(User).where(User.email == f"badpw{idx}@example.com")
                 ).scalar_one_or_none()
             )
 
@@ -431,6 +515,19 @@ class TestCustomersAPI(unittest.TestCase):
                     "phone": "+91-9876543215",
                     "password": "short",
                 },
+                {
+                    "full_name": "Ambiguous Prefix",
+                    "email": "invalid6@b.com",
+                    "phone": "0919876543215",
+                    "phone_country": "IN",
+                    "password": "StrongPass123!",
+                },
+                {
+                    "full_name": "Missing Country",
+                    "email": "invalid7@b.com",
+                    "phone": "9876543215",
+                    "password": "StrongPass123!",
+                },
             ),
             start=1,
         ):
@@ -446,6 +543,42 @@ class TestCustomersAPI(unittest.TestCase):
                     db.select(User).where(User.email == f"invalid{idx}@b.com")
                 ).scalar_one_or_none()
             )
+
+        # Canonical E.164 search finds formatted & canonical walk-in customers; equivalent duplicate phone blocked
+        for search_q in ("+919811122233", "+91 98111 22233", "9811122233"):
+            q_resp = self.client.get(
+                f"/api/customers?q={search_q.replace('+', '%2B').replace(' ', '%20')}",
+                headers=self._auth(self.hyd_tok),
+            )
+            self.assertEqual(q_resp.status_code, 200)
+            self.assertEqual([c["email"] for c in q_resp.get_json()["customers"]], ["vikram.walkin@example.com"])
+
+        equiv_dup = self.client.post(
+            "/api/customers",
+            headers=self._auth(self.hyd_tok),
+            json={
+                "full_name": "Equiv Phone Dup",
+                "email": "equivdup@example.com",
+                "phone": "9811122233",
+                "phone_country": "IN",
+            },
+        )
+        self.assertEqual(equiv_dup.status_code, 409)
+        self.assertEqual(equiv_dup.get_json()["error"], "duplicate_phone")
+
+        # Local number with explicit country code succeeds cleanly (international & India)
+        intl_walkin = self.client.post(
+            "/api/customers",
+            headers=self._auth(self.hyd_tok),
+            json={
+                "full_name": "US Guest",
+                "email": "us.walkin@example.com",
+                "phone": "4155550100",
+                "phone_country": "US",
+            },
+        )
+        self.assertEqual(intl_walkin.status_code, 201)
+        self.assertEqual(intl_walkin.get_json()["customer"]["phone"], "+14155550100")
 
 
 if __name__ == "__main__":

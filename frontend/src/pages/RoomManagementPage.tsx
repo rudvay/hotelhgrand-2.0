@@ -20,12 +20,14 @@ import { Button } from "../components/common/Button";
 import { Card, CardBody } from "../components/common/Card";
 import { EmptyState, ErrorState, LoadingState } from "../components/common/StateFeedback";
 import { CategoryFormModal } from "../components/inventory/CategoryFormModal";
+import { BranchPricingSection } from "../components/inventory/BranchPricingSection";
 import { RoomDetailModal } from "../components/inventory/RoomDetailModal";
 import { RoomFormModal } from "../components/inventory/RoomFormModal";
 import { useAuth } from "../context/AuthContext";
 import { useAsyncData } from "../hooks/useAsyncData";
 import {
   deleteStaffRoom,
+  fetchRoomInventorySummary,
   fetchStaffCategories,
   fetchStaffRoom,
   fetchStaffRooms,
@@ -38,10 +40,10 @@ import type {
   RoomStatus,
   StaffRoom,
 } from "../types/api";
-import { formatInr } from "../utils/format";
+import { formatOptionalInr } from "../utils/format";
 import { acFilterToQueryParam, getAuthorizedBranchOptions } from "../utils/roomForm";
 
-type InventoryTab = "rooms" | "categories";
+type InventoryTab = "rooms" | "categories" | "pricing";
 
 function statusBadgeClass(status: RoomStatus): string {
   switch (status) {
@@ -118,6 +120,10 @@ export function RoomManagementPage() {
     activeOnlyFilter === "true" ? true : activeOnlyFilter === "false" ? false : null;
 
   const branchesState = useAsyncData((signal) => fetchPublicBranches(signal), []);
+  const inventorySummaryState = useAsyncData(
+    (signal) => fetchRoomInventorySummary(selectedBranchId, signal),
+    [selectedBranchId]
+  );
   const categoriesState = useAsyncData(
     (signal) => fetchStaffCategories({ branch_id: selectedBranchId }, signal),
     [selectedBranchId]
@@ -161,7 +167,8 @@ export function RoomManagementPage() {
   const reloadAll = useCallback(() => {
     categoriesState.reload();
     roomsState.reload();
-  }, [categoriesState, roomsState]);
+    inventorySummaryState.reload();
+  }, [categoriesState, roomsState, inventorySummaryState]);
 
   const resetFilters = () => {
     if (isOwner) {
@@ -225,6 +232,7 @@ export function RoomManagementPage() {
         message: `Room ${updated.room_number} is now ${updated.is_active ? "active" : "inactive"}.`,
       });
       roomsState.reload();
+      inventorySummaryState.reload();
     } catch (err) {
       setFeedbackBanner({
         type: "error",
@@ -251,6 +259,7 @@ export function RoomManagementPage() {
         message: `Room ${room.room_number} deleted.`,
       });
       roomsState.reload();
+      inventorySummaryState.reload();
     } catch (err) {
       setFeedbackBanner({
         type: "error",
@@ -371,8 +380,43 @@ export function RoomManagementPage() {
             >
               Categories ({categories.length})
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "pricing"}
+              className={`segment-btn ${activeTab === "pricing" ? "segment-btn-active" : ""}`}
+              onClick={() => setActiveTab("pricing")}
+            >
+              Pricing &amp; Specials
+            </button>
           </div>
         </div>
+
+        {(inventorySummaryState.data?.summary?.length ?? 0) > 0 && activeTab === "rooms" ? (
+          <div
+            className="grid grid-3"
+            style={{ marginBottom: "var(--space-4)" }}
+            aria-label="Dynamic branch and category AC/Non-AC inventory summary"
+          >
+            {inventorySummaryState.data!.summary.map((item) => (
+              <Card key={`${item.branch_id}:${item.category_id}`}>
+                <CardBody>
+                  <div className="field-label">
+                    {item.branch_name ?? `Branch #${item.branch_id}`} &middot;{" "}
+                    {item.category_name ?? `Category #${item.category_id}`}
+                  </div>
+                  <div className="room-rate-value" style={{ fontSize: "1.05rem", marginTop: "4px" }}>
+                    {item.active_ac_rooms} AC &middot; {item.active_non_ac_rooms} Non-AC
+                  </div>
+                  <div className="rate-subtext" style={{ marginTop: "4px" }}>
+                    Available now: {item.available_ac_rooms} AC / {item.available_non_ac_rooms}{" "}
+                    Non-AC ({item.active_rooms_total} active total)
+                  </div>
+                </CardBody>
+              </Card>
+            ))}
+          </div>
+        ) : null}
 
         {feedbackBanner ? (
           <div
@@ -604,9 +648,9 @@ export function RoomManagementPage() {
               <div className="grid grid-3">
                 {rooms.map((room) => {
                   const hourly =
-                    room.effective_hourly_rate ?? room.category?.base_hourly_rate ?? 0;
+                    room.effective_hourly_rate ?? room.category?.base_hourly_rate ?? null;
                   const fullDay =
-                    room.effective_full_day_rate ?? room.category?.base_full_day_rate ?? 0;
+                    room.effective_full_day_rate ?? room.category?.base_full_day_rate ?? null;
                   const maxOcc =
                     room.effective_max_occupancy ?? room.category?.max_occupancy ?? 1;
                   const minHrs =
@@ -699,16 +743,28 @@ export function RoomManagementPage() {
                         <div className="pricing-grid">
                           <div className="pricing-tile">
                             <div className="field-label">Hourly</div>
-                            <div className="room-rate-value">{formatInr(hourly)}</div>
+                            <div className="room-rate-value">
+                              {formatOptionalInr(hourly, "Not set")}
+                            </div>
                             <div className="rate-subtext">
-                              {room.hourly_rate !== null ? "Custom" : "Category"}
+                              {room.hourly_rate !== null
+                                ? "Custom"
+                                : hourly !== null
+                                  ? "Category"
+                                  : "Price not configured"}
                             </div>
                           </div>
                           <div className="pricing-tile">
                             <div className="field-label">Full-Day</div>
-                            <div className="room-rate-value">{formatInr(fullDay)}</div>
+                            <div className="room-rate-value">
+                              {formatOptionalInr(fullDay, "Not set")}
+                            </div>
                             <div className="rate-subtext">
-                              {room.full_day_rate !== null ? "Custom" : "Category"}
+                              {room.full_day_rate !== null
+                                ? "Custom"
+                                : fullDay !== null
+                                  ? "Category"
+                                  : "Price not configured"}
                             </div>
                           </div>
                         </div>
@@ -770,6 +826,13 @@ export function RoomManagementPage() {
               </div>
             ) : null}
           </>
+        ) : activeTab === "pricing" ? (
+          <BranchPricingSection
+            isOwner={isOwner}
+            branches={branchOptions}
+            categories={categories}
+            selectedBranchId={selectedBranchId}
+          />
         ) : (
           /* Categories Management Tab */
           <>
@@ -837,13 +900,13 @@ export function RoomManagementPage() {
                           <div className="pricing-tile">
                             <div className="field-label">Base Hourly</div>
                             <div className="room-rate-value">
-                              {formatInr(cat.base_hourly_rate)}
+                              {formatOptionalInr(cat.base_hourly_rate, "Not set")}
                             </div>
                           </div>
                           <div className="pricing-tile">
                             <div className="field-label">Base Full-Day</div>
                             <div className="room-rate-value">
-                              {formatInr(cat.base_full_day_rate)}
+                              {formatOptionalInr(cat.base_full_day_rate, "Not set")}
                             </div>
                           </div>
                         </div>
@@ -889,6 +952,7 @@ export function RoomManagementPage() {
             message: `Room ${saved.room_number} saved successfully.`,
           });
           roomsState.reload();
+          inventorySummaryState.reload();
         }}
         onRequestNewCategory={(targetBranchId) => {
           setEditingCategory(null);

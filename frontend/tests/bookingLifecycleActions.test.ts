@@ -76,7 +76,11 @@ registerHooks({
 const {
   BookingLifecycleActions,
   BookingLifecycleActionsView,
+  CANCELLATION_PAYMENT_DISCLOSURE,
+  CONFIRMATION_SLOT_DISCLOSURE,
   LIFECYCLE_PAYMENT_DISCLOSURE,
+  NO_SHOW_PAYMENT_DISCLOSURE,
+  normalizeCancellationReason,
 } = await import("../src/components/operations/BookingLifecycleActions.tsx");
 const { formatBookingDateTime } = await import("../src/utils/operations.ts");
 
@@ -199,8 +203,12 @@ test("BookingLifecycleActions renders required fields, desktop table, mobile car
   assert.match(html, /role="status"[^>]*>.*Guest checked in\./);
   assert.match(html, /role="alert"[^>]*>.*Branch conflict error\./);
 
-  // Confirmed booking shows enabled Check In, hides Check Out, and never renders a select element
+  // Confirmed booking shows Check In, Edit Details, Cancel Booking, Mark No-Show, hides Check Out/Confirm, and never renders a select element
   assert.match(html, />.*Check In<\/button>/);
+  assert.match(html, />.*Edit Details<\/button>/);
+  assert.match(html, />.*Cancel Booking<\/button>/);
+  assert.match(html, />.*Mark No-Show<\/button>/);
+  assert.doesNotMatch(html, />.*Confirm Booking<\/button>/);
   assert.doesNotMatch(html, />.*Check Out<\/button>/);
   assert.doesNotMatch(html, /<select/);
 });
@@ -225,12 +233,32 @@ test("BookingLifecycleActions explains blocked check-in when room status is clea
   }
 });
 
-test("BookingLifecycleActions shows Check Out only for checked_in and hides actions for pending/terminal statuses", () => {
+test("BookingLifecycleActions shows Check Out only for checked_in, Stage 2A actions for pending, and hides actions for terminal statuses", () => {
+  const pendingHtml = renderToStaticMarkup(
+    React.createElement(BookingLifecycleActions, {
+      booking: makeBooking("pending", "available"),
+      onCheckIn: () => {},
+      onCheckOut: () => {},
+      onConfirm: () => {},
+      onEdit: () => {},
+      onCancel: () => {},
+    })
+  );
+  assert.match(pendingHtml, />.*Confirm Booking<\/button>/);
+  assert.match(pendingHtml, />.*Edit Details<\/button>/);
+  assert.match(pendingHtml, />.*Cancel Booking<\/button>/);
+  assert.doesNotMatch(pendingHtml, />.*Check In<\/button>/);
+  assert.doesNotMatch(pendingHtml, />.*Check Out<\/button>/);
+  assert.doesNotMatch(pendingHtml, />.*Mark No-Show<\/button>/);
+  assert.doesNotMatch(pendingHtml, /Lifecycle actions unavailable/);
+
   const checkedInHtml = renderToStaticMarkup(
     React.createElement(BookingLifecycleActions, {
       booking: makeBooking("checked_in", "occupied", {
         booking_type: "full_day",
         booking_source: "online",
+        check_in_at: "2026-12-03T06:00:00Z",
+        check_out_at: "2026-12-06T06:00:00Z",
       }),
       onCheckIn: () => {},
       onCheckOut: () => {},
@@ -239,17 +267,26 @@ test("BookingLifecycleActions shows Check Out only for checked_in and hides acti
   assert.match(checkedInHtml, /Full-Day/);
   assert.match(checkedInHtml, /Online/);
   assert.match(checkedInHtml, />.*Check Out<\/button>/);
+  assert.doesNotMatch(checkedInHtml, /Extend Stay|Extend Active Stay|Extend Checked-In Stay/i);
+  assert.doesNotMatch(checkedInHtml, />.*Confirm Booking<\/button>/);
+  assert.doesNotMatch(checkedInHtml, />.*Edit Details<\/button>/);
+  assert.doesNotMatch(checkedInHtml, />.*Cancel Booking<\/button>/);
+  assert.doesNotMatch(checkedInHtml, />.*Mark No-Show<\/button>/);
   assert.doesNotMatch(checkedInHtml, />.*Check In<\/button>/);
 
-  for (const terminalOrPending of ["pending", "checked_out", "cancelled", "no_show"] as const) {
+  for (const terminalStatus of ["checked_out", "cancelled", "no_show"] as const) {
     const html = renderToStaticMarkup(
       React.createElement(BookingLifecycleActions, {
-        booking: makeBooking(terminalOrPending, "available"),
+        booking: makeBooking(terminalStatus, "available"),
         onCheckIn: () => {},
         onCheckOut: () => {},
       })
     );
     assert.match(html, /Lifecycle actions unavailable/);
+    assert.doesNotMatch(html, />.*Confirm Booking<\/button>/);
+    assert.doesNotMatch(html, />.*Edit Details<\/button>/);
+    assert.doesNotMatch(html, />.*Cancel Booking<\/button>/);
+    assert.doesNotMatch(html, />.*Mark No-Show<\/button>/);
     assert.doesNotMatch(html, />.*Check In<\/button>/);
     assert.doesNotMatch(html, />.*Check Out<\/button>/);
   }
@@ -393,4 +430,200 @@ test("BookingLifecycleActionsView enforces confirmation, payment disclosure, can
     })
   );
   assert.match(busyOutHtml, /disabled=""[^>]*>.*Processing Check-Out\.\.\.<\/button>/);
+});
+
+test("BookingLifecycleActionsView supports Confirm, Edit, Cancel with reason + disclosure, No-Show, and busy lock", () => {
+  const pendingBooking = makeBooking("pending", "available");
+  const confirmedBooking = makeBooking("confirmed", "available");
+
+  // 1. Pending action triggers: Confirm requests modal, Edit invokes onEdit directly, Cancel requests modal
+  const requested: string[] = [];
+  const editedIds: number[] = [];
+  const pendingTree = BookingLifecycleActionsView({
+    booking: pendingBooking,
+    busyBookingId: null,
+    onCheckIn: () => {},
+    onCheckOut: () => {},
+    onConfirm: () => {},
+    onEdit: (b) => editedIds.push(b.id),
+    onCancel: () => {},
+    pendingAction: null,
+    onRequestAction: (action) => requested.push(action),
+    onConfirmAction: () => {},
+    onCancelAction: () => {},
+  });
+
+  const confirmTrigger = collectElements(
+    pendingTree,
+    (el) =>
+      el.type !== "div" && typeof el.props.onClick === "function" && getTextContent(el) === "Confirm Booking"
+  )[0];
+  const editTrigger = collectElements(
+    pendingTree,
+    (el) =>
+      el.type !== "div" && typeof el.props.onClick === "function" && getTextContent(el) === "Edit Details"
+  )[0];
+  const cancelTrigger = collectElements(
+    pendingTree,
+    (el) =>
+      el.type !== "div" && typeof el.props.onClick === "function" && getTextContent(el) === "Cancel Booking"
+  )[0];
+
+  (confirmTrigger.props.onClick as () => void)();
+  (editTrigger.props.onClick as () => void)();
+  (cancelTrigger.props.onClick as () => void)();
+  assert.deepEqual(requested, ["confirm", "cancel"]);
+  assert.deepEqual(editedIds, [301]);
+
+  // 2. Confirm dialog copy + slot-reservation message + handler execution
+  const confirmCalls: number[] = [];
+  const confirmDialogTree = BookingLifecycleActionsView({
+    booking: pendingBooking,
+    busyBookingId: null,
+    onCheckIn: () => {},
+    onCheckOut: () => {},
+    onConfirm: (id) => confirmCalls.push(id),
+    pendingAction: "confirm",
+    onRequestAction: () => {},
+    onConfirmAction: () => confirmCalls.push(pendingBooking.id),
+    onCancelAction: () => {},
+  });
+  const confirmDialogHtml = renderToStaticMarkup(confirmDialogTree);
+  assert.match(confirmDialogHtml, /Confirm HGR-LIFE301\?/);
+  assert.match(confirmDialogHtml, /Reserves time slot on Room 205/);
+  assert.ok(confirmDialogHtml.includes(CONFIRMATION_SLOT_DISCLOSURE));
+
+  const confirmModalBtn = collectElements(
+    confirmDialogTree,
+    (el) =>
+      el.type !== "div" &&
+      typeof el.props.onClick === "function" &&
+      getTextContent(el) === "Confirm Reservation"
+  )[0];
+  (confirmModalBtn.props.onClick as () => void)();
+  assert.deepEqual(confirmCalls, [301]);
+
+  // 3. Cancellation dialog shows optional reason textarea, trims input cleanly, and shows refund disclosure
+  let draftReason = "";
+  const cancelHandlerCalls: Array<{ id: number; reason: string | undefined }> = [];
+  const cancelDialogTree = BookingLifecycleActionsView({
+    booking: confirmedBooking,
+    busyBookingId: null,
+    onCheckIn: () => {},
+    onCheckOut: () => {},
+    onCancel: (id, reason) => cancelHandlerCalls.push({ id, reason: reason ?? undefined }),
+    pendingAction: "cancel",
+    onRequestAction: () => {},
+    cancellationReason: "  Flight rescheduled  ",
+    onCancellationReasonChange: (next) => {
+      draftReason = next;
+    },
+    onConfirmAction: () => {
+      const normalized = normalizeCancellationReason("  Flight rescheduled  ");
+      cancelHandlerCalls.push({ id: confirmedBooking.id, reason: normalized });
+    },
+    onCancelAction: () => {},
+  });
+  const cancelDialogHtml = renderToStaticMarkup(cancelDialogTree);
+  assert.match(cancelDialogHtml, /Cancel HGR-LIFE301\?/);
+  assert.ok(cancelDialogHtml.includes(CANCELLATION_PAYMENT_DISCLOSURE));
+  assert.match(cancelDialogHtml, /<textarea/);
+
+  const reasonTextarea = collectElements(
+    cancelDialogTree,
+    (el) => el.type === "textarea" && typeof el.props.onChange === "function"
+  )[0];
+  (reasonTextarea.props.onChange as (event: { target: { value: string } }) => void)({
+    target: { value: "  Guest called ahead  " },
+  });
+  assert.equal(draftReason, "  Guest called ahead  ");
+  assert.equal(normalizeCancellationReason("   "), undefined);
+  assert.equal(normalizeCancellationReason("  Guest called ahead  "), "Guest called ahead");
+
+  const confirmCancelBtn = collectElements(
+    cancelDialogTree,
+    (el) =>
+      el.type !== "div" &&
+      typeof el.props.onClick === "function" &&
+      getTextContent(el) === "Confirm Cancellation"
+  )[0];
+  (confirmCancelBtn.props.onClick as () => void)();
+  assert.deepEqual(cancelHandlerCalls, [{ id: 301, reason: "Flight rescheduled" }]);
+
+  // 4. Mark No-Show request & confirmation dialog
+  const noShowRequests: string[] = [];
+  const noShowConfirmed: number[] = [];
+  const confirmedTree = BookingLifecycleActionsView({
+    booking: confirmedBooking,
+    busyBookingId: null,
+    onCheckIn: () => {},
+    onCheckOut: () => {},
+    onMarkNoShow: () => {},
+    pendingAction: null,
+    onRequestAction: (action) => noShowRequests.push(action),
+    onConfirmAction: () => {},
+    onCancelAction: () => {},
+  });
+  const noShowBtn = collectElements(
+    confirmedTree,
+    (el) =>
+      el.type !== "div" && typeof el.props.onClick === "function" && getTextContent(el) === "Mark No-Show"
+  )[0];
+  (noShowBtn.props.onClick as () => void)();
+  assert.deepEqual(noShowRequests, ["no_show"]);
+
+  const noShowDialogTree = BookingLifecycleActionsView({
+    booking: confirmedBooking,
+    busyBookingId: null,
+    onCheckIn: () => {},
+    onCheckOut: () => {},
+    onMarkNoShow: (id) => noShowConfirmed.push(id),
+    pendingAction: "no_show",
+    onRequestAction: () => {},
+    onConfirmAction: () => noShowConfirmed.push(confirmedBooking.id),
+    onCancelAction: () => {},
+  });
+  const noShowDialogHtml = renderToStaticMarkup(noShowDialogTree);
+  assert.match(noShowDialogHtml, /Mark HGR-LIFE301 as No-Show\?/);
+  assert.match(noShowDialogHtml, /no longer be blocking/);
+  assert.ok(noShowDialogHtml.includes(NO_SHOW_PAYMENT_DISCLOSURE));
+
+  const confirmNoShowBtn = collectElements(
+    noShowDialogTree,
+    (el) =>
+      el.type !== "div" &&
+      typeof el.props.onClick === "function" &&
+      getTextContent(el) === "Confirm No-Show"
+  )[0];
+  (confirmNoShowBtn.props.onClick as () => void)();
+  assert.deepEqual(noShowConfirmed, [301]);
+
+  // 5. Busy state disables all pending/confirmed actions and confirmation buttons
+  const busyPendingHtml = renderToStaticMarkup(
+    React.createElement(BookingLifecycleActions, {
+      booking: pendingBooking,
+      busyBookingId: 301,
+      onCheckIn: () => {},
+      onCheckOut: () => {},
+      onConfirm: () => {},
+      onEdit: () => {},
+      onCancel: () => {},
+    })
+  );
+  assert.match(busyPendingHtml, /disabled=""[^>]*>.*Processing\.\.\.<\/button>/);
+  assert.match(busyPendingHtml, /disabled=""[^>]*>.*Edit Details<\/button>/);
+  assert.match(busyPendingHtml, /disabled=""[^>]*>.*Cancel Booking<\/button>/);
+
+  const busyConfirmedHtml = renderToStaticMarkup(
+    React.createElement(BookingLifecycleActions, {
+      booking: confirmedBooking,
+      busyBookingId: 301,
+      onCheckIn: () => {},
+      onCheckOut: () => {},
+      onEdit: () => {},
+      onCancel: () => {},
+      onMarkNoShow: () => {},
+    })
+  );
+  assert.match(busyConfirmedHtml, /disabled=""[^>]*>.*Mark No-Show<\/button>/);
 });

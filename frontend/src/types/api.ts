@@ -7,6 +7,7 @@ export type BookingStatus =
   | "checked_out"
   | "cancelled"
   | "no_show";
+export type GuestBookingPaymentStatus = "unpaid" | "partially_paid" | "paid";
 export type UserRole = "owner" | "branch_manager" | "customer";
 export type RoomStatus =
   | "available"
@@ -15,13 +16,27 @@ export type RoomStatus =
   | "maintenance"
   | "out_of_service";
 export type AcFilterValue = "all" | "ac" | "non_ac";
-export type PaymentMethod = "card" | "upi" | "cash" | "bank_transfer" | "wallet";
+export type PaymentMethod = "card" | "upi" | "cash" | "bank_transfer" | "wallet" | "netbanking";
+export type OnlinePaymentMethod = "upi" | "card" | "netbanking" | "wallet";
 export type PaymentStatus =
   | "pending"
   | "completed"
   | "failed"
   | "refunded"
   | "partially_refunded";
+export type PaymentAttemptStatus =
+  | "initiating"
+  | "pending"
+  | "reconciling"
+  | "succeeded"
+  | "failed"
+  | "late_after_cancellation";
+export type ReconciliationStatus =
+  | "not_needed"
+  | "pending_lookup"
+  | "reconciled_existing_order"
+  | "reconciled_not_created"
+  | "manual_review_required";
 
 export interface PaginationMeta {
   page: number;
@@ -42,6 +57,7 @@ export interface AuthBranchSummary {
   code: string;
   name: string;
   city: string;
+  is_active?: boolean;
 }
 
 export interface AuthUser {
@@ -53,13 +69,60 @@ export interface AuthUser {
   branch_id: number | null;
   is_active: boolean;
   created_at: string | null;
-  branch?: AuthBranchSummary;
+  branch?: AuthBranchSummary | null;
+}
+
+export interface BranchManagerRecord extends AuthUser {
+  role: "branch_manager";
+  branch_id: number;
+  branch: AuthBranchSummary | null;
+}
+
+export interface BranchManagersListResponse {
+  branch_managers: BranchManagerRecord[];
+}
+
+export interface BranchManagerDetailResponse {
+  branch_manager: BranchManagerRecord;
+}
+
+export interface CreateBranchManagerPayload {
+  full_name: string;
+  email: string;
+  password: string;
+  branch_id: number;
+  phone?: string | null;
+  phone_country?: string | null;
+}
+
+export interface CreateBranchManagerResponse {
+  message: string;
+  user: BranchManagerRecord;
+}
+
+export interface UpdateBranchManagerPayload {
+  full_name?: string;
+  email?: string;
+  branch_id?: number;
+  phone?: string | null;
+  phone_country?: string | null;
+}
+
+export interface UpdateBranchManagerResponse {
+  message: string;
+  branch_manager: BranchManagerRecord;
+}
+
+export interface UpdateBranchManagerStatusPayload {
+  is_active: boolean;
 }
 
 export interface AuthTokens {
   access_token: string;
   refresh_token: string;
 }
+
+export type StaffPortalRole = "owner" | "branch_manager";
 
 export interface LoginResponse extends AuthTokens {
   token_type: string;
@@ -70,13 +133,15 @@ export interface PublicBranch {
   id: number;
   name: string;
   code: string;
-  address: string;
+  address: string | null;
   city: string;
   state: string | null;
   country: string;
   postal_code: string | null;
   phone: string;
+  whatsapp?: string | null;
   email: string | null;
+  google_maps_url?: string | null;
 }
 
 export interface PublicRoomCategory {
@@ -85,14 +150,102 @@ export interface PublicRoomCategory {
   description: string | null;
   max_occupancy: number;
   min_booking_hours: number;
-  base_hourly_rate: number;
-  base_full_day_rate: number;
+  base_hourly_rate: number | null;
+  base_full_day_rate: number | null;
 }
 
 export interface PublicRoomBranchSummary {
   id: number;
   name: string;
   city: string;
+}
+
+export interface PublicCategoryBranchSummary {
+  id: number;
+  name: string;
+  code?: string;
+  city: string;
+}
+
+export interface PublicPricingPackage {
+  id: number;
+  duration_hours: number;
+  package_price: number;
+  standard_package_price?: number;
+  discount_amount?: number;
+  included_occupancy: number;
+  max_occupancy: number | null;
+  extra_person_fee: number | null;
+  extra_person_count: number;
+  extra_person_fee_total: number;
+  calculated_total: number;
+  weekday: number | null;
+  is_special: boolean;
+  special_name: string | null;
+  special_inclusions: string | null;
+  valid_from: string | null;
+  valid_until: string | null;
+}
+
+export interface PublicCategoryOption {
+  option_key: string;
+  category_id: number;
+  branch_id: number;
+  name: string;
+  description: string | null;
+  is_ac: boolean | null;
+  ac_label: "AC" | "Non-AC" | null;
+  pricing_mode?: "package" | BookingType;
+  pricing_packages?: PublicPricingPackage[];
+  weekday_offers?: PublicPricingPackage[];
+  matched_package?: PublicPricingPackage | null;
+  hourly_rate: number | null;
+  full_day_rate: number | null;
+  min_booking_hours: number;
+  max_occupancy: number;
+  amenities: string[];
+  is_price_configured: boolean;
+  price_status: "configured" | "not_configured";
+  available_rooms_count: number;
+  bookable_rooms_count: number;
+  is_bookable: boolean;
+  meets_occupancy: boolean;
+  meets_min_duration: boolean;
+  booking_type: BookingType | null;
+  duration_units: number | null;
+  unit_rate: number | null;
+  estimated_total: number | null;
+  branch?: PublicCategoryBranchSummary | null;
+}
+
+export interface PublicCategoriesResponse {
+  branch_id: number | null;
+  booking_type: BookingType;
+  check_in_at: string | null;
+  check_out_at: string | null;
+  availability_checked: boolean;
+  categories: PublicCategoryOption[];
+}
+
+export interface PublicCategoryDetail {
+  id: number;
+  branch_id: number;
+  name: string;
+  description: string | null;
+  max_occupancy: number;
+  min_booking_hours: number;
+  base_hourly_rate: number | null;
+  base_full_day_rate: number | null;
+  branch?: PublicBranch | null;
+}
+
+export interface PublicCategoryDetailResponse {
+  category: PublicCategoryDetail;
+  booking_type: BookingType;
+  check_in_at: string | null;
+  check_out_at: string | null;
+  availability_checked: boolean;
+  variants: PublicCategoryOption[];
 }
 
 export interface PublicRoom {
@@ -102,6 +255,7 @@ export interface PublicRoom {
   room_number: string;
   floor: number | null;
   is_ac: boolean;
+  is_operationally_bookable?: boolean;
   amenities: string[];
   effective_hourly_rate: number | null;
   effective_full_day_rate: number | null;
@@ -127,13 +281,211 @@ export interface PublicAvailabilityResponse {
   available_rooms: PublicAvailableRoom[];
 }
 
+export interface GuestBookingContact {
+  full_name: string | null;
+  email: string | null;
+  phone: string | null;
+}
+
+export interface GuestBookingRoomSummary {
+  id: number;
+  room_number: string;
+  floor: number | null;
+  is_ac: boolean;
+  amenities: string[];
+  category_id: number;
+  category_name: string | null;
+}
+
+export interface GuestBooking {
+  id: number;
+  booking_reference: string;
+  branch_id: number;
+  room_id: number;
+  booking_type: BookingType;
+  booking_source: BookingSource;
+  status: BookingStatus;
+  check_in_at: string | null;
+  check_out_at: string | null;
+  actual_check_in_at: string | null;
+  actual_check_out_at: string | null;
+  guest_count: number;
+  duration_units: number;
+  unit_rate: number;
+  total_amount: number;
+  pricing_mode?: "package" | BookingType;
+  base_package_price?: number | null;
+  extra_person_count?: number;
+  extra_person_fee_total?: number;
+  pricing_snapshot?: Record<string, unknown> | null;
+  currency: string;
+  payment_status: GuestBookingPaymentStatus;
+  late_payment_review?: boolean;
+  paid_amount: number;
+  refunded_amount: number;
+  outstanding_balance: number;
+  special_requests: string | null;
+  cancellation_reason: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  guest: GuestBookingContact;
+  branch?: PublicBranch;
+  room?: GuestBookingRoomSummary;
+}
+
+export interface CreateGuestBookingBasePayload {
+  full_name: string;
+  email: string;
+  phone: string;
+  phone_country?: string | null;
+  branch_id: number;
+  category_id?: number;
+  is_ac?: boolean | null;
+  room_id?: number;
+  booking_type: BookingType;
+  guest_count?: number;
+  special_requests?: string | null;
+  booking_source?: "online";
+}
+
+export type CreateGuestBookingPayload =
+  | (CreateGuestBookingBasePayload & {
+      check_in_at: string;
+      check_out_at: string;
+    })
+  | (CreateGuestBookingBasePayload & {
+      booking_date: string;
+      start_time: string;
+      duration: number;
+    });
+
+export interface CreateGuestBookingResponse {
+  message: string;
+  booking: GuestBooking;
+  guest_token: string;
+  guest_token_expires_at: string;
+  idempotent_replay?: boolean;
+}
+
+export interface GuestBookingDetailResponse {
+  booking: GuestBooking;
+}
+
+export interface CancelGuestBookingPayload {
+  cancellation_reason?: string | null;
+}
+
+export interface CancelGuestBookingResponse {
+  message: string;
+  booking: GuestBooking;
+}
+
+export interface GuestPaymentAttempt {
+  id: number;
+  attempt_reference: string;
+  provider: string;
+  gateway_order_id: string | null;
+  gateway_payment_id: string | null;
+  amount_paise: number;
+  amount: number;
+  currency: string;
+  attempt_status: PaymentAttemptStatus;
+  reconciliation_status: ReconciliationStatus | null;
+  gateway_method: OnlinePaymentMethod | string | null;
+  payment_id: number | null;
+  failure_code: string | null;
+  failure_reason: string | null;
+  last_reconciled_at: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface GuestRetryPolicySummary {
+  configured: boolean;
+  unlimited_retries?: boolean;
+  failed_attempts_count: number;
+  max_retry_count: number | null;
+  retry_deadline_minutes: number | null;
+  retry_deadline_anchor?: "check_in_at" | string;
+  retry_deadline_at: string | null;
+  allowed?: boolean;
+  reason_code?: string | null;
+  reason?: string | null;
+}
+
+export interface RazorpayCheckoutPrefill {
+  name: string | null;
+  email: string | null;
+  contact: string | null;
+}
+
+export interface RazorpayCheckoutDescriptor {
+  provider: string;
+  environment: "test" | "live" | string;
+  key_id: string | null;
+  order_id: string;
+  amount_paise: number;
+  currency: string;
+  name: string;
+  description: string;
+  prefill: RazorpayCheckoutPrefill;
+  notes: {
+    booking_reference: string;
+    attempt_reference: string;
+  };
+}
+
+export interface CreateGuestPaymentOrderResponse {
+  message: string;
+  resumed?: boolean;
+  reconciled?: boolean;
+  booking_reference: string;
+  booking_status: BookingStatus;
+  payment_status: GuestBookingPaymentStatus;
+  attempt: GuestPaymentAttempt;
+  checkout?: RazorpayCheckoutDescriptor;
+}
+
+export interface VerifyGuestPaymentPayload {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+  attempt_reference?: string;
+}
+
+export interface VerifyGuestPaymentResponse {
+  message: string;
+  booking_reference: string;
+  booking_status: BookingStatus;
+  payment_status: GuestBookingPaymentStatus;
+  late_payment_review: boolean;
+  attempt: GuestPaymentAttempt;
+  payment_id: number;
+}
+
+export interface GuestPaymentStatusResponse {
+  booking_reference: string;
+  booking_status: BookingStatus;
+  currency: string;
+  booking_total: number;
+  paid_amount: number;
+  refunded_amount: number;
+  outstanding_balance: number;
+  payment_status: GuestBookingPaymentStatus;
+  late_payment_review: boolean;
+  reconciliation_pending: boolean;
+  latest_attempt: GuestPaymentAttempt | null;
+  attempts: GuestPaymentAttempt[];
+  retry_policy: GuestRetryPolicySummary;
+}
+
 export interface RoomCategory {
   id: number;
   branch_id: number;
   name: string;
   description: string | null;
-  base_hourly_rate: number;
-  base_full_day_rate: number;
+  base_hourly_rate: number | null;
+  base_full_day_rate: number | null;
   max_occupancy: number;
   min_booking_hours: number;
   is_active: boolean;
@@ -201,8 +553,8 @@ export interface RoomCategoryPayload {
   branch_id?: number;
   name: string;
   description: string | null;
-  base_hourly_rate: number;
-  base_full_day_rate: number;
+  base_hourly_rate: number | null;
+  base_full_day_rate: number | null;
   max_occupancy: number;
   min_booking_hours: number;
   is_active: boolean;
@@ -221,7 +573,8 @@ export interface CreateCustomerPayload {
   full_name: string;
   email: string;
   phone: string;
-  password: string;
+  phone_country?: string | null;
+  password?: string | null;
 }
 
 export interface CustomersListResponse {
@@ -289,18 +642,9 @@ export interface CreateBookingPayload {
 }
 
 export interface UpdateBookingPayload {
-  booking_type?: BookingType;
-  check_in_at?: string;
-  check_out_at?: string;
   guest_count?: number;
   special_requests?: string | null;
 }
-
-export type ExtendBookingPayload =
-  | { check_out_at: string }
-  | { new_check_out_at: string }
-  | { extend_hours: number }
-  | { extend_days: number };
 
 export interface BookingsListResponse {
   bookings: StaffBooking[];
@@ -325,12 +669,6 @@ export interface BookingFinancialSummary {
   paid_amount: number;
   refunded_amount: number;
   outstanding_balance: number;
-}
-
-export interface ExtendBookingResponse {
-  message: string;
-  booking: StaffBooking;
-  financial_summary: BookingFinancialSummary;
 }
 
 export interface PaymentRecord {
@@ -410,4 +748,542 @@ export interface PaymentSummaryResponse {
     total_refunded_amount: string;
     net_collected_amount: string;
   };
+}
+
+export type ExpenseType = "branch" | "company_wide";
+
+export type ExpenseCategory =
+  | "Room Maintenance"
+  | "Food & Kitchen"
+  | "Staff Salaries"
+  | "Electricity & Utilities"
+  | "Housekeeping"
+  | "Furniture & Equipment"
+  | "Marketing"
+  | "Other";
+
+export interface ExpenseReceiptMetadata {
+  has_attachment: boolean;
+  filename: string;
+  mime_type: string | null;
+  size_bytes: number | null;
+  download_url: string;
+}
+
+export interface ExpenseCreatorSummary {
+  id: number;
+  full_name: string;
+}
+
+export interface ExpenseRecord {
+  id: number;
+  expense_name: string;
+  category: ExpenseCategory | string;
+  expense_type: ExpenseType;
+  branch_id: number | null;
+  branch: AuthBranchSummary | null;
+  amount: number;
+  currency: string;
+  expense_date: string;
+  description: string | null;
+  vendor_name: string | null;
+  payment_method: string | null;
+  receipt: ExpenseReceiptMetadata | null;
+  notes: string | null;
+  created_by: number;
+  creator: ExpenseCreatorSummary | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface ExpensesListResponse {
+  expenses: ExpenseRecord[];
+  pagination: PaginationMeta;
+}
+
+export interface ExpenseDetailResponse {
+  expense: ExpenseRecord;
+}
+
+export interface ExpenseMutationResponse {
+  message: string;
+  expense: ExpenseRecord;
+}
+
+export interface ExpenseCategoryBreakdown {
+  category: string;
+  total_amount: number;
+  count: number;
+}
+
+export interface ExpenseBranchBreakdown {
+  branch_id: number;
+  branch_code: string | null;
+  branch_name: string;
+  city: string | null;
+  total_amount: number;
+  count: number;
+}
+
+export interface ExpenseMonthlyTrend {
+  month: string;
+  label: string;
+  branch_total: number;
+  company_wide_total: number;
+  total_amount: number;
+  count: number;
+}
+
+export interface ExpenseSummaryResponse {
+  currency: string;
+  filters: {
+    q: string | null;
+    category: string | null;
+    expense_type: ExpenseType | null;
+    branch_id: number | null;
+    date_from: string | null;
+    date_to: string | null;
+  };
+  total_expenses: number;
+  branch_expenses_total: number;
+  company_wide_expenses_total: number;
+  record_count: number;
+  branch_record_count: number;
+  company_wide_record_count: number;
+  by_category: ExpenseCategoryBreakdown[];
+  by_branch: ExpenseBranchBreakdown[];
+  monthly_trend: ExpenseMonthlyTrend[];
+  type_comparison: {
+    branch_total: number;
+    company_wide_total: number;
+    branch_percentage: number;
+    company_wide_percentage: number;
+  };
+}
+
+export interface CreateExpensePayload {
+  expense_name: string;
+  category: ExpenseCategory | string;
+  expense_type: ExpenseType;
+  branch_id: number | null;
+  amount: number;
+  expense_date: string;
+  description?: string | null;
+  vendor_name?: string | null;
+  payment_method?: string | null;
+  notes?: string | null;
+}
+
+export interface UpdateExpensePayload extends Partial<CreateExpensePayload> {
+  remove_receipt?: boolean;
+}
+
+export interface OwnerSettingsData {
+  user: AuthUser;
+  pending_email: string | null;
+  pending_email_expires_at: string | null;
+  email_delivery_configured: boolean;
+}
+
+export interface OwnerSettingsResponse {
+  settings: OwnerSettingsData;
+  message?: string;
+}
+
+export interface UpdateOwnerProfilePayload {
+  full_name: string;
+}
+
+export interface RequestOwnerEmailChangePayload {
+  new_email: string;
+  current_password: string;
+}
+
+export interface VerifyOwnerEmailChangePayload {
+  token: string;
+}
+
+export interface ChangeOwnerPasswordPayload {
+  current_password: string;
+  new_password: string;
+  confirm_password: string;
+  refresh_token?: string;
+}
+
+export interface ChangeOwnerPasswordResponse {
+  message: string;
+  requires_relogin: boolean;
+}
+
+export interface RoomInventorySummaryItem {
+  branch_id: number;
+  branch_name: string | null;
+  category_id: number;
+  category_name: string | null;
+  is_category_active: boolean;
+  active_rooms_total: number;
+  inactive_rooms_total: number;
+  active_ac_rooms: number;
+  active_non_ac_rooms: number;
+  available_ac_rooms: number;
+  available_non_ac_rooms: number;
+  occupied_ac_rooms: number;
+  occupied_non_ac_rooms: number;
+  cleaning_ac_rooms: number;
+  cleaning_non_ac_rooms: number;
+  maintenance_ac_rooms: number;
+  maintenance_non_ac_rooms: number;
+  out_of_service_ac_rooms: number;
+  out_of_service_non_ac_rooms: number;
+}
+
+export interface RoomInventorySummaryTotals {
+  active_rooms: number;
+  inactive_rooms: number;
+  active_ac_rooms: number;
+  active_non_ac_rooms: number;
+  available_ac_rooms: number;
+  available_non_ac_rooms: number;
+}
+
+export interface RoomInventorySummaryResponse {
+  summary: RoomInventorySummaryItem[];
+  totals: RoomInventorySummaryTotals;
+}
+
+export interface BranchPricingRule {
+  id: number;
+  branch_id: number;
+  branch_name: string | null;
+  category_id: number | null;
+  category_name: string | null;
+  is_ac: boolean;
+  ac_label: "AC" | "Non-AC";
+  duration_hours: number;
+  package_price: number | null;
+  included_occupancy: number;
+  max_occupancy: number | null;
+  extra_person_fee: number | null;
+  weekday: number | null;
+  is_special: boolean;
+  special_name: string | null;
+  special_inclusions: string | null;
+  valid_from: string | null;
+  valid_until: string | null;
+  is_active: boolean;
+  created_by_user_id: number | null;
+  updated_by_user_id: number | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface CreateBranchPricingRulePayload {
+  branch_id: number;
+  category_id?: number | null;
+  is_ac: boolean;
+  duration_hours: number;
+  package_price: number;
+  included_occupancy?: number;
+  max_occupancy?: number | null;
+  extra_person_fee?: number | null;
+  weekday?: number | null;
+  special_name?: string | null;
+  special_inclusions?: string | null;
+  valid_from?: string | null;
+  valid_until?: string | null;
+  is_active?: boolean;
+  reason?: string | null;
+}
+
+export interface UpdateBranchPricingRulePayload {
+  category_id?: number | null;
+  is_ac?: boolean;
+  duration_hours?: number;
+  package_price?: number;
+  included_occupancy?: number;
+  max_occupancy?: number | null;
+  extra_person_fee?: number | null;
+  weekday?: number | null;
+  special_name?: string | null;
+  special_inclusions?: string | null;
+  valid_from?: string | null;
+  valid_until?: string | null;
+  is_active?: boolean;
+  reason?: string | null;
+}
+
+export interface PricingAuditLogEntry {
+  id: number;
+  pricing_rule_id: number;
+  branch_id: number;
+  branch_name: string | null;
+  actor_user_id: number | null;
+  actor_name: string | null;
+  action: "created" | "updated" | "activated" | "deactivated" | "deleted" | string;
+  previous_state: Record<string, unknown> | null;
+  new_state: Record<string, unknown> | null;
+  reason: string | null;
+  created_at: string | null;
+}
+
+export interface PricingAuditLogsResponse {
+  audit_logs: PricingAuditLogEntry[];
+  pagination: PaginationMeta;
+}
+
+export type DashboardNotificationType =
+  | "guest_booking_confirmed"
+  | "late_payment_after_cancellation"
+  | "partially_paid_no_show_review";
+
+export interface DashboardNotificationRecord {
+  id: number;
+  branch_id: number;
+  booking_id: number;
+  payment_id: number | null;
+  event_key: string;
+  notification_type: DashboardNotificationType | string;
+  title: string;
+  message: string;
+  is_read: boolean;
+  read_at: string | null;
+  read_by_user_id: number | null;
+  created_at: string | null;
+  updated_at: string | null;
+  branch?: {
+    id: number;
+    name: string;
+    code: string;
+    city: string;
+  };
+  booking?: {
+    id: number;
+    booking_reference: string;
+    status: BookingStatus | string;
+    booking_type: BookingType | string;
+    booking_source: BookingSource | string;
+    check_in_at: string | null;
+    check_out_at: string | null;
+    room_number: string | null;
+  };
+}
+
+export interface DashboardNotificationsListResponse {
+  notifications: DashboardNotificationRecord[];
+  unread_count: number;
+  pagination: PaginationMeta;
+}
+
+export interface UnreadNotificationCountResponse {
+  unread_count: number;
+  branch_id: number | null;
+}
+
+export interface NotificationMarkReadResponse {
+  message: string;
+  notification: DashboardNotificationRecord;
+}
+
+export interface ProfitLossSummary {
+  gross_revenue: number;
+  total_refunded: number;
+  net_revenue: number;
+  branch_expenses_total: number;
+  company_wide_expenses_total: number;
+  total_expenses: number;
+  net_profit_loss: number;
+  profit_margin_percent: number | null;
+  is_profitable: boolean;
+  payment_count: number;
+  expense_count: number;
+  company_wide_expenses_excluded_for_branch_scope: boolean;
+}
+
+export interface ProfitLossBranchRow {
+  branch_id: number;
+  branch_code: string;
+  branch_name: string;
+  city: string;
+  is_active: boolean;
+  gross_revenue: number;
+  refunded_amount: number;
+  net_revenue: number;
+  branch_expenses: number;
+  net_profit_loss: number;
+  profit_margin_percent: number | null;
+  payment_count: number;
+  expense_count: number;
+}
+
+export interface ProfitLossCategoryBreakdown {
+  category: string;
+  total_amount: number;
+  count: number;
+}
+
+export interface ProfitLossMonthlyTrendItem {
+  month: string;
+  label: string;
+  gross_revenue: number;
+  refunded_amount: number;
+  net_revenue: number;
+  branch_expenses: number;
+  company_wide_expenses: number;
+  total_expenses: number;
+  net_profit_loss: number;
+  profit_margin_percent: number | null;
+}
+
+export interface ProfitLossReportResponse {
+  currency: "INR";
+  scope: "company_wide" | "branch";
+  filters: {
+    date_from: string | null;
+    date_to: string | null;
+    branch_id: number | null;
+    branch_name: string | null;
+  };
+  summary: ProfitLossSummary;
+  by_branch: ProfitLossBranchRow[];
+  expense_by_category: ProfitLossCategoryBreakdown[];
+  monthly_trend: ProfitLossMonthlyTrendItem[];
+  definitions: Record<string, string>;
+}
+
+export interface PublicGuestFeedbackRecord {
+  id: number;
+  booking_reference: string;
+  branch_id: number;
+  rating: number;
+  comment: string | null;
+  created_at: string | null;
+}
+
+export interface PublicGuestFeedbackStateResponse {
+  eligible: boolean;
+  booking_status: BookingStatus | string;
+  feedback: PublicGuestFeedbackRecord | null;
+}
+
+export interface SubmitGuestFeedbackPayload {
+  rating: number;
+  comment?: string | null;
+}
+
+export interface SubmitGuestFeedbackResponse {
+  message: string;
+  feedback: PublicGuestFeedbackRecord;
+}
+
+export interface OwnerFeedbackRecord {
+  id: number;
+  booking_id: number;
+  booking_reference: string | null;
+  branch_id: number;
+  branch: {
+    id: number;
+    name: string;
+    code: string;
+    city: string;
+  } | null;
+  rating: number;
+  comment: string | null;
+  guest_name: string | null;
+  check_in_at: string | null;
+  check_out_at: string | null;
+  created_at: string | null;
+}
+
+export interface OwnerFeedbackSummaryStats {
+  total_count: number;
+  average_rating: number | null;
+  rating_distribution: Record<string, number>;
+}
+
+export interface OwnerFeedbackListResponse {
+  feedback: OwnerFeedbackRecord[];
+  pagination: PaginationMeta;
+  summary: OwnerFeedbackSummaryStats;
+  filters: {
+    branch_id: number | null;
+    rating: number | null;
+    date_from: string | null;
+    date_to: string | null;
+  };
+}
+
+export interface OwnerFeedbackSummaryResponse extends OwnerFeedbackSummaryStats {
+  recent_feedback: OwnerFeedbackRecord[];
+  filters: {
+    branch_id: number | null;
+    rating: number | null;
+    date_from: string | null;
+    date_to: string | null;
+  };
+}
+
+export interface AdminBranchRecord {
+  id: number;
+  name: string;
+  code: string;
+  address: string | null;
+  city: string;
+  state: string | null;
+  country: string;
+  postal_code: string | null;
+  phone: string;
+  whatsapp: string | null;
+  email: string | null;
+  google_maps_url: string | null;
+  is_active: boolean;
+  identity_locked: boolean;
+  active_rooms_count: number;
+  total_rooms_count: number;
+  active_managers_count: number;
+  active_bookings_count: number;
+  total_bookings_count: number;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface AdminBranchesListResponse {
+  branches: AdminBranchRecord[];
+}
+
+export interface CreateBranchPayload {
+  name: string;
+  code: string;
+  city: string;
+  country: string;
+  phone: string;
+  address?: string | null;
+  state?: string | null;
+  postal_code?: string | null;
+  whatsapp?: string | null;
+  email?: string | null;
+  google_maps_url?: string | null;
+  is_active?: boolean;
+}
+
+export interface UpdateBranchPayload {
+  name?: string;
+  code?: string;
+  city?: string;
+  country?: string;
+  phone?: string;
+  address?: string | null;
+  state?: string | null;
+  postal_code?: string | null;
+  whatsapp?: string | null;
+  email?: string | null;
+  google_maps_url?: string | null;
+}
+
+export interface UpdateBranchStatusPayload {
+  is_active: boolean;
+}
+
+export interface BranchMutationResponse {
+  message: string;
+  branch: AdminBranchRecord;
 }

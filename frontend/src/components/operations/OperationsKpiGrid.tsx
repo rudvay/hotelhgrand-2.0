@@ -16,7 +16,7 @@ export interface OperationsKpiItem {
 
 export interface OperationsKpiGridProps {
   items: readonly OperationsKpiItem[];
-  columns?: 3 | 4;
+  columns?: 2 | 3 | 4;
   ariaLabel?: string;
 }
 
@@ -51,7 +51,12 @@ export function OperationsKpiGrid({
     return null;
   }
 
-  const gridClass = columns === 3 ? "ops-kpi-grid ops-kpi-grid-3" : "ops-kpi-grid";
+  const gridClass =
+    columns === 2
+      ? "ops-kpi-grid ops-kpi-grid-2"
+      : columns === 3
+        ? "ops-kpi-grid ops-kpi-grid-3"
+        : "ops-kpi-grid";
 
   return (
     <div className={gridClass} role="region" aria-label={ariaLabel}>
