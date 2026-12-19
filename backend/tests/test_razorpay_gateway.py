@@ -1293,7 +1293,10 @@ class TestRazorpayGatewayIntegration(unittest.TestCase):
             "/api/notifications",
             headers=self._auth(self.owner_tok),
         ).get_json()["notifications"]
-        self.assertEqual(len(owner_notifs), 2)
+        self.assertEqual(
+            {item["notification_type"] for item in owner_notifs},
+            {"guest_booking_confirmed", "booking_cancelled", "late_payment_after_cancellation"},
+        )
 
         # Manual staff refund resolves late_payment_review cleanly
         refund_resp = self.client.post(

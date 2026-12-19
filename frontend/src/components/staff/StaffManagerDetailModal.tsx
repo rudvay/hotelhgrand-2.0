@@ -1,6 +1,6 @@
-import { Building2, Calendar, Edit3, Mail, Phone, Power, ShieldCheck, X } from "lucide-react";
+import { Building2, Calendar, Edit3, KeyRound, Mail, Phone, Power, ShieldCheck, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { fetchBranchManager } from "../../services/staffApi.ts";
+import { fetchBranchManager, resetBranchManagerPassword } from "../../services/staffApi.ts";
 import type { BranchManagerRecord, PublicBranch } from "../../types/api";
 import {
   formatManagerBranchLabel,
@@ -18,6 +18,7 @@ export interface StaffManagerDetailModalViewProps {
   onClose: () => void;
   onEdit: (manager: BranchManagerRecord) => void;
   onRequestStatusToggle: (manager: BranchManagerRecord) => void;
+  onPasswordResetSuccess?: (updatedManager: BranchManagerRecord) => void;
 }
 
 export function StaffManagerDetailModalView({
@@ -29,13 +30,51 @@ export function StaffManagerDetailModalView({
   onClose,
   onEdit,
   onRequestStatusToggle,
+  onPasswordResetSuccess,
 }: StaffManagerDetailModalViewProps) {
+  const [customTempPw, setCustomTempPw] = useState("");
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetMessage, setResetMessage] = useState<string | null>(null);
+  const [generatedTempPw, setGeneratedTempPw] = useState<string | null>(null);
+  const [resetError, setResetError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCustomTempPw("");
+    setResetMessage(null);
+    setGeneratedTempPw(null);
+    setResetError(null);
+  }, [manager?.id, isOpen]);
+
   if (!isOpen || !manager) {
     return null;
   }
 
   const branchInfo = formatManagerBranchLabel(manager, branches);
   const createdLabel = formatManagerCreatedDate(manager.created_at);
+  const lastLoginLabel = manager.last_login_at
+    ? formatManagerCreatedDate(manager.last_login_at)
+    : "Never signed in";
+
+  const handleResetPassword = async () => {
+    setResetBusy(true);
+    setResetError(null);
+    setResetMessage(null);
+    setGeneratedTempPw(null);
+    try {
+      const resp = await resetBranchManagerPassword(manager.id, {
+        temporary_password: customTempPw.trim() || undefined,
+        require_password_change: true,
+      });
+      setResetMessage(resp.message);
+      setGeneratedTempPw(resp.temporary_password ?? null);
+      setCustomTempPw("");
+      onPasswordResetSuccess?.(resp.branch_manager);
+    } catch (err) {
+      setResetError(err instanceof Error ? err.message : "Could not reset manager password.");
+    } finally {
+      setResetBusy(false);
+    }
+  };
 
   return (
     <div
@@ -88,6 +127,11 @@ export function StaffManagerDetailModalView({
             <span className={`badge ${manager.is_active ? "badge-success" : "badge-danger"}`}>
               {manager.is_active ? "Active Account" : "Deactivated Account"}
             </span>
+            {manager.must_change_password ? (
+              <span className="badge badge-warning">Password Reset Required</span>
+            ) : (
+              <span className="badge badge-success">Password Verified</span>
+            )}
             <span className="badge badge-navy">Role: Branch Manager</span>
             {branchInfo.meta ? <span className="badge badge-gold">{branchInfo.meta}</span> : null}
           </div>
@@ -121,10 +165,10 @@ export function StaffManagerDetailModalView({
             </div>
 
             <div className="booking-review-item">
-              <span className="field-label">Created Date</span>
+              <span className="field-label">Created &amp; Last Login</span>
               <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
                 <Calendar size={14} aria-hidden="true" />
-                {createdLabel}
+                {createdLabel} · Last login: {lastLoginLabel}
               </span>
             </div>
           </div>
@@ -135,6 +179,49 @@ export function StaffManagerDetailModalView({
               <ShieldCheck size={15} aria-hidden="true" />
               Scoped strictly to {branchInfo.name}. Cannot access Owner staff management or other branches.
             </span>
+          </div>
+
+          <div className="booking-review-item" style={{ marginTop: "var(--space-2)" }}>
+            <span className="field-label">Owner Password Reset</span>
+            <p className="field-hint" style={{ marginBottom: "8px" }}>
+              Resetting invalidates active manager sessions and forces a new password on next login.
+            </p>
+            {resetError ? (
+              <div className="avail-banner avail-banner-error" role="alert" style={{ marginBottom: "8px" }}>
+                <span>{resetError}</span>
+              </div>
+            ) : null}
+            {resetMessage ? (
+              <div className="avail-banner avail-banner-success" role="status" style={{ marginBottom: "8px" }}>
+                <span>{resetMessage}</span>
+                {generatedTempPw ? (
+                  <div style={{ marginTop: "6px" }}>
+                    One-time temporary password: <strong className="ops-cell-mono">{generatedTempPw}</strong>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+            <div className="ops-search-row">
+              <input
+                type="password"
+                className="input"
+                value={customTempPw}
+                onChange={(e) => setCustomTempPw(e.target.value)}
+                placeholder="Optional custom temp password (leave blank to auto-generate)"
+                aria-label="Optional temporary password"
+                style={{ flex: 1, minWidth: "220px" }}
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={resetBusy}
+                onClick={() => void handleResetPassword()}
+              >
+                <KeyRound size={14} aria-hidden="true" />
+                {resetBusy ? "Resetting..." : "Reset Password"}
+              </Button>
+            </div>
           </div>
 
           <div className="modal-footer">
@@ -231,6 +318,7 @@ export function StaffManagerDetailModal({
       onClose={onClose}
       onEdit={onEdit}
       onRequestStatusToggle={onRequestStatusToggle}
+      onPasswordResetSuccess={(updated) => setFreshManager(updated)}
     />
   );
 }

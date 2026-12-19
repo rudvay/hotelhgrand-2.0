@@ -1,57 +1,75 @@
 :root {
-  /* Brand Identity: Sanctuary Forest-Teal, Smoked Slate & Burnished Terracotta-Copper */
-  --color-primary: #0f3d3e;
-  --color-primary-hover: #175354;
-  --color-primary-deep: #092526;
-  --color-primary-soft: rgba(15, 61, 62, 0.1);
-  --color-secondary: #223033;
+  /* Refined Luxury Hospitality Four-Gradient Palette
+     Midnight Navy (#080F2E), Royal Sapphire (#14245A), Amethyst (#6848C7),
+     Soft Violet (#A993FF), Champagne Gold (#D9BD8A), Pearl Lavender (#F2EAF2) */
+  --palette-midnight-navy: #080f2e;
+  --palette-royal-sapphire: #14245a;
+  --palette-amethyst: #6848c7;
+  --palette-soft-violet: #a993ff;
+  --palette-champagne-gold: #d9bd8a;
+  --palette-pearl-lavender: #f2eaf2;
 
-  --color-accent: #d49144;
-  --color-accent-strong: #ba792e;
-  --color-accent-text: #8a4a12;
-  --color-accent-on-dark: #edb876;
-  --color-accent-soft: rgba(212, 145, 68, 0.14);
+  /* Recognizable Four-Gradient Luxury Progression */
+  --gradient-1: linear-gradient(135deg, #f2eaf2 0%, #e2d4f0 100%);
+  --gradient-2: linear-gradient(135deg, #a993ff 0%, #6848c7 100%);
+  --gradient-3: linear-gradient(135deg, #d9bd8a 0%, #a993ff 52%, #6848c7 100%);
+  --gradient-4: linear-gradient(135deg, #6848c7 0%, #14245a 58%, #080f2e 100%);
+  --gradient-midnight: linear-gradient(165deg, #14245a 0%, #080f2e 74%);
 
-  /* Semantic Token Aliases (preserve existing component hook names) */
-  --color-navy: var(--color-primary);
-  --color-navy-hover: var(--color-primary-hover);
-  --color-navy-deep: var(--color-primary-deep);
-  --color-gold: var(--color-accent);
-  --color-gold-strong: var(--color-accent-strong);
-  --color-gold-text: var(--color-accent-text);
-  --color-gold-soft: var(--color-accent-soft);
+  --color-primary: #6848c7;
+  --color-on-primary: #f2eaf2;
+  --color-primary-hover: #5738b5;
+  --color-primary-active: #14245a;
+  --color-primary-deep: #080f2e;
+  --color-primary-soft: rgba(104, 72, 199, 0.12);
+  --color-secondary: #14245a;
 
-  /* Surfaces & Typography Colors (Light Theme Default - Sunlit Limestone) */
-  --color-bg: #faf8f3;
+  --color-accent: #6848c7;
+  --color-accent-strong: #a993ff;
+  --color-accent-text: #14245a;
+  --color-accent-on-dark: #d9bd8a;
+  --color-accent-soft: rgba(169, 147, 255, 0.16);
+
+  /* Semantic Token Aliases */
+  --color-navy: var(--palette-midnight-navy);
+  --color-navy-hover: var(--palette-royal-sapphire);
+  --color-navy-deep: var(--palette-midnight-navy);
+  --color-gold: var(--palette-champagne-gold);
+  --color-gold-strong: #c5a46d;
+  --color-gold-text: #14245a;
+  --color-gold-soft: rgba(217, 189, 138, 0.18);
+
+  /* Surfaces & Typography (Light Mode — Pearl Lavender Canvas) */
+  --color-bg: #f2eaf2;
   --color-surface: #ffffff;
-  --color-surface-muted: #f2eee5;
-  --color-surface-elevated: #ffffff;
-  --color-hero-start: #082223;
-  --color-hero-mid: #0f3d3e;
-  --color-hero-end: #175455;
-  --color-overlay: rgba(9, 37, 38, 0.64);
+  --color-surface-muted: #e7dce9;
+  --color-surface-elevated: #faf6fa;
+  --color-hero-start: #080f2e;
+  --color-hero-mid: #14245a;
+  --color-hero-end: #6848c7;
+  --color-overlay: rgba(8, 15, 46, 0.78);
 
-  --color-text: #162022;
-  --color-text-secondary: #435355;
-  --color-text-muted: #607072;
-  --color-border: #e4ddd0;
-  --color-border-strong: #c9bfae;
+  --color-text: #080f2e;
+  --color-text-secondary: #14245a;
+  --color-text-muted: #4b4770;
+  --color-border: rgba(20, 36, 90, 0.14);
+  --color-border-strong: rgba(20, 36, 90, 0.28);
 
-  /* Semantic Status Colors */
-  --color-success: #16794f;
-  --color-success-soft: rgba(22, 121, 79, 0.12);
-  --color-warning: #c57a19;
-  --color-warning-soft: rgba(197, 122, 25, 0.14);
-  --color-danger: #c23c3c;
-  --color-danger-soft: rgba(194, 60, 60, 0.12);
-  --color-info: #15658a;
-  --color-info-soft: rgba(21, 101, 138, 0.12);
+  /* Harmonized Semantic Status Colors */
+  --color-success: #15803d;
+  --color-success-soft: rgba(21, 128, 61, 0.12);
+  --color-warning: #b45309;
+  --color-warning-soft: rgba(180, 83, 9, 0.13);
+  --color-danger: #dc2626;
+  --color-danger-soft: rgba(220, 38, 38, 0.12);
+  --color-info: #6848c7;
+  --color-info-soft: rgba(104, 72, 199, 0.12);
 
-  /* Typography */
-  --font-sans: "Inter", "Manrope", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-display: "Manrope", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  /* Editorial Serif + Clean Sans Typography */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Cormorant Garamond", "Playfair Display", Georgia, serif;
 
-  /* 8px Spacing System */
+  /* 8px Spacing Scale */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 16px;
@@ -60,61 +78,75 @@
   --space-6: 40px;
   --space-7: 48px;
   --space-8: 64px;
-  --space-10: 80px;
+  --space-10: 88px;
 
-  /* Corner Radii (10px - 16px core system) */
+  /* Radii & Shapes */
   --radius-sm: 10px;
   --radius-md: 12px;
   --radius-lg: 16px;
   --radius-pill: 9999px;
 
-  /* Elevation */
-  --shadow-sm: 0 2px 8px rgba(15, 61, 62, 0.05);
-  --shadow-md: 0 10px 28px rgba(15, 61, 62, 0.09);
-  --shadow-lg: 0 20px 44px rgba(9, 37, 38, 0.14);
+  /* Subtle Hospitality Elevation */
+  --shadow-sm: 0 2px 10px rgba(8, 15, 46, 0.06);
+  --shadow-md: 0 12px 28px rgba(8, 15, 46, 0.11);
+  --shadow-lg: 0 22px 44px rgba(8, 15, 46, 0.18);
 
-  /* Motion (150ms - 220ms responsive feel) */
-  --transition-fast: 150ms cubic-bezier(0.22, 1, 0.36, 1);
-  --transition-base: 210ms cubic-bezier(0.22, 1, 0.36, 1);
+  /* Smooth Motion Curves */
+  --ease-editorial: cubic-bezier(0.215, 0.61, 0.355, 1);
+  --transition-fast: 180ms cubic-bezier(0.215, 0.61, 0.355, 1);
+  --transition-base: 300ms cubic-bezier(0.215, 0.61, 0.355, 1);
 
   /* Layout */
-  --container-max: 1240px;
+  --container-max: 1260px;
   --header-height: 76px;
   --sidebar-width: 268px;
 }
 
 [data-theme="dark"] {
-  --color-bg: #0c1416;
-  --color-surface: #131e21;
-  --color-surface-muted: #1a282b;
-  --color-surface-elevated: #1e2e32;
-  --color-hero-start: #071617;
-  --color-hero-mid: #0d2b2c;
-  --color-hero-end: #133d3e;
-  --color-overlay: rgba(7, 17, 19, 0.78);
+  /* Midnight Navy & Royal Sapphire Surfaces with Amethyst/Violet Highlights & Champagne Accents */
+  --color-bg: #080f2e;
+  --color-surface: #14245a;
+  --color-surface-muted: #0b143c;
+  --color-surface-elevated: #1b2f70;
+  --color-hero-start: #080f2e;
+  --color-hero-mid: #14245a;
+  --color-hero-end: #6848c7;
+  --color-overlay: rgba(8, 15, 46, 0.84);
 
-  --color-text: #f5f2eb;
-  --color-text-secondary: #c6d0d2;
-  --color-text-muted: #90a1a4;
-  --color-border: #26393e;
-  --color-border-strong: #375056;
+  --color-text: #f2eaf2;
+  --color-text-secondary: #e1d7ea;
+  --color-text-muted: #c2b6dc;
+  --color-border: rgba(169, 147, 255, 0.22);
+  --color-border-strong: rgba(217, 189, 138, 0.38);
 
-  --color-primary: #1b5d5f;
-  --color-primary-hover: #237476;
-  --color-primary-deep: #0c2324;
-  --color-primary-soft: rgba(27, 93, 95, 0.22);
+  --color-primary: #6848c7;
+  --color-on-primary: #f2eaf2;
+  --color-primary-hover: #7c5ce0;
+  --color-primary-active: #a993ff;
+  --color-primary-deep: #080f2e;
+  --color-primary-soft: rgba(169, 147, 255, 0.2);
 
-  --color-accent: #df9d52;
-  --color-accent-strong: #edb471;
-  --color-accent-text: #edb876;
-  --color-accent-soft: rgba(223, 157, 82, 0.18);
+  --color-accent: #a993ff;
+  --color-accent-strong: #d9bd8a;
+  --color-accent-text: #f2eaf2;
+  --color-accent-on-dark: #d9bd8a;
+  --color-accent-soft: rgba(169, 147, 255, 0.16);
 
-  --color-success-soft: rgba(22, 121, 79, 0.22);
-  --color-warning-soft: rgba(197, 122, 25, 0.22);
-  --color-danger-soft: rgba(194, 60, 60, 0.22);
-  --color-info-soft: rgba(21, 101, 138, 0.22);
+  --color-gold: #d9bd8a;
+  --color-gold-strong: #f2eaf2;
+  --color-gold-text: #d9bd8a;
+  --color-gold-soft: rgba(217, 189, 138, 0.16);
 
-  --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.28);
-  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.38);
-  --shadow-lg: 0 24px 48px rgba(0, 0, 0, 0.5);
+  --color-success: #4ade80;
+  --color-success-soft: rgba(74, 222, 128, 0.15);
+  --color-warning: #fbbf24;
+  --color-warning-soft: rgba(251, 191, 36, 0.16);
+  --color-danger: #f87171;
+  --color-danger-soft: rgba(248, 113, 113, 0.16);
+  --color-info: #a993ff;
+  --color-info-soft: rgba(169, 147, 255, 0.18);
+
+  --shadow-sm: 0 4px 14px rgba(5, 10, 34, 0.32);
+  --shadow-md: 0 14px 32px rgba(4, 8, 28, 0.44);
+  --shadow-lg: 0 24px 48px rgba(3, 6, 22, 0.56);
 }

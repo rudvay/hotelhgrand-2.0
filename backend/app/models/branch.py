@@ -1,4 +1,4 @@
-from sqlalchemy import text
+import sqlalchemy as sa
 from sqlalchemy.orm import validates
 
 from app.extensions import db
@@ -22,7 +22,7 @@ class Branch(TimestampMixin, db.Model):
     whatsapp = db.Column(db.String(20), nullable=True)
     email = db.Column(db.String(120), nullable=True)
     google_maps_url = db.Column(db.String(500), nullable=True)
-    is_active = db.Column(db.Boolean, nullable=False, default=True, server_default=text("1"))
+    is_active = db.Column(db.Boolean, nullable=False, default=True, server_default=sa.true())
 
     managers = db.relationship(
         "User",

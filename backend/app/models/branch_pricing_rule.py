@@ -1,12 +1,15 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 
+import sqlalchemy as sa
 from sqlalchemy import CheckConstraint, Index, text
 
 from app.extensions import db
 from app.models.base import (
     TimestampMixin,
     assert_same_branch,
+    ensure_utc,
+    format_utc_iso,
     resolve_related_instance,
     utcnow,
 )
@@ -92,7 +95,7 @@ class BranchPricingRule(TimestampMixin, db.Model):
         db.Boolean,
         nullable=False,
         default=True,
-        server_default=text("1"),
+        server_default=sa.true(),
     )
     created_by_user_id = db.Column(
         db.Integer,
@@ -131,8 +134,8 @@ class BranchPricingRule(TimestampMixin, db.Model):
             "weekday": self.weekday,
             "special_name": self.special_name,
             "special_inclusions": self.special_inclusions,
-            "valid_from": self.valid_from.isoformat() if self.valid_from else None,
-            "valid_until": self.valid_until.isoformat() if self.valid_until else None,
+            "valid_from": format_utc_iso(self.valid_from),
+            "valid_until": format_utc_iso(self.valid_until),
             "is_active": bool(self.is_active),
         }
 
@@ -159,8 +162,8 @@ class BranchPricingRule(TimestampMixin, db.Model):
             raise ValueError("BranchPricingRule 'weekday' must be between 0 (Mon) and 6 (Sun).")
 
         if self.valid_from is not None and self.valid_until is not None:
-            vf = self.valid_from if self.valid_from.tzinfo else self.valid_from.replace(tzinfo=timezone.utc)
-            vu = self.valid_until if self.valid_until.tzinfo else self.valid_until.replace(tzinfo=timezone.utc)
+            vf = ensure_utc(self.valid_from)
+            vu = ensure_utc(self.valid_until)
             if vu <= vf:
                 raise ValueError("BranchPricingRule 'valid_until' must be after 'valid_from'.")
 

@@ -5,6 +5,7 @@ import { Layout } from "./components/layout/Layout";
 import { AuthProvider } from "./context/AuthContext";
 import { ThemeProvider } from "./context/ThemeContext";
 import { BranchesPage } from "./pages/BranchesPage";
+import { BranchFinancePage } from "./pages/BranchFinancePage";
 import { BranchManagementPage } from "./pages/BranchManagementPage";
 import { CategoriesPage } from "./pages/CategoriesPage";
 import { CategoryDetailsPage } from "./pages/CategoryDetailsPage";
@@ -19,15 +20,27 @@ import { OperationsPage } from "./pages/OperationsPage";
 import { OwnerSettingsPage } from "./pages/OwnerSettingsPage";
 import { RoomManagementPage } from "./pages/RoomManagementPage";
 import { StaffManagementPage } from "./pages/StaffManagementPage";
+import { TeamManagementPage } from "./pages/TeamManagementPage";
 import { OWNER_ROLES, STAFF_ROLES } from "./utils/access";
 
-function ScrollToTop() {
-  const { pathname } = useLocation();
+function ScrollManager() {
+  const { pathname, hash } = useLocation();
   useEffect(() => {
-    if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+    if (typeof window === "undefined") {
+      return;
+    }
+    if (hash) {
+      const targetId = hash.slice(1);
+      const element = typeof document !== "undefined" ? document.getElementById(targetId) : null;
+      if (element && typeof element.scrollIntoView === "function") {
+        element.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+    }
+    if (typeof window.scrollTo === "function") {
       window.scrollTo(0, 0);
     }
-  }, [pathname]);
+  }, [pathname, hash]);
   return null;
 }
 
@@ -36,7 +49,7 @@ export function App() {
     <ThemeProvider>
       <AuthProvider>
         <BrowserRouter>
-          <ScrollToTop />
+          <ScrollManager />
           <Layout>
             <Routes>
               <Route path="/" element={<HomePage />} />
@@ -67,6 +80,22 @@ export function App() {
                 element={
                   <ProtectedRoute allowedRoles={STAFF_ROLES}>
                     <RoomManagementPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/manage/finance"
+                element={
+                  <ProtectedRoute allowedRoles={STAFF_ROLES}>
+                    <BranchFinancePage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/manage/team"
+                element={
+                  <ProtectedRoute allowedRoles={STAFF_ROLES}>
+                    <TeamManagementPage />
                   </ProtectedRoute>
                 }
               />

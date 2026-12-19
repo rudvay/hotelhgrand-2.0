@@ -54,6 +54,10 @@ from app.services.booking_service import (
     execute_locked_booking_creation,
     validate_special_requests as _validate_special_requests,
 )
+from app.services.notification_service import (
+    notify_booking_checked_in,
+    notify_booking_checked_out,
+)
 
 bookings_bp = Blueprint("bookings", __name__, url_prefix="/api/bookings")
 
@@ -306,7 +310,7 @@ def create_booking():
         special_requests=special_requests,
         status="pending",
         resolve_customer_fn=lambda: (target_customer_id, None),
-        create_notification=False,
+        create_notification=True,
         caller_branch_manager_branch_id=(
             current_user.branch_id if current_user.role == "branch_manager" else None
         ),
@@ -924,6 +928,7 @@ def check_in_booking(booking_id: int):
         booking.status = "checked_in"
         booking.actual_check_in_at = utcnow()
         room.status = "occupied"
+        notify_booking_checked_in(booking, room)
 
         db.session.commit()
     except IntegrityError:
@@ -980,6 +985,7 @@ def check_out_booking(booking_id: int):
         booking.actual_check_out_at = utcnow()
         if room is not None:
             room.status = "cleaning"
+        notify_booking_checked_out(booking, room)
 
         db.session.commit()
     except IntegrityError:

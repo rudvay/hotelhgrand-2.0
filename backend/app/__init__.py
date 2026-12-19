@@ -8,7 +8,9 @@ from dotenv import load_dotenv
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 from sqlalchemy import URL, text
+from sqlalchemy.engine.url import make_url
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.pool import NullPool
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -22,6 +24,14 @@ _DEFAULT_DEV_CORS_ORIGINS: tuple[str, ...] = (
     "http://localhost:4173",
     "http://127.0.0.1:4173",
 )
+_LOCAL_DB_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
+_SUPPORTED_ENV_DB_DRIVERS: frozenset[str] = frozenset({"mysql+pymysql", "postgresql+psycopg"})
+_SUPPORTED_TEST_DB_DRIVERS: frozenset[str] = frozenset({"sqlite", "sqlite+pysqlite"})
+_SECURE_PG_SSLMODES: frozenset[str] = frozenset({"require", "verify-ca", "verify-full"})
+_VALID_PG_SSLMODES: frozenset[str] = frozenset(
+    {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
+)
+_VALID_DB_POOLER_MODES: frozenset[str] = frozenset({"auto", "session", "transaction", "direct"})
 _WEAK_SECRET_KEY_VALUES: frozenset[str] = frozenset(
     {
         "replace-with-strong-random-secret-key",
@@ -274,36 +284,210 @@ def _configure_trusted_proxies(app: Flask) -> None:
         )
 
 
-def create_app(test_config: dict | None = None):
-    app = Flask(__name__)
+def _normalize_database_url(raw_url: str, *, allow_sqlite: bool = False) -> URL:
+    """Parse and validate a database URL, normalizing legacy postgres:// schemes without leaking secrets."""
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        raise RuntimeError("Database URL cannot be empty.")
 
-    required_vars = [
-        "DB_NAME",
-        "DB_USER",
-        "DB_PASSWORD",
-        "SECRET_KEY",
-    ]
+    cleaned = raw_url.strip()
+    scheme, sep, rest = cleaned.partition("://")
+    if not sep or not scheme:
+        raise RuntimeError("Invalid DATABASE_URL format.")
 
+    lowered_scheme = scheme.lower()
+    if lowered_scheme in ("postgres", "postgresql"):
+        rewritten = f"postgresql+psycopg://{rest}"
+    else:
+        rewritten = cleaned
+
+    try:
+        parsed = make_url(rewritten)
+    except Exception:
+        # Suppress SQLAlchemy's underlying ArgumentError so raw credentials cannot leak.
+        raise RuntimeError("Invalid DATABASE_URL format.") from None
+
+    driver = (parsed.drivername or "").strip().lower()
+    allowed = set(_SUPPORTED_ENV_DB_DRIVERS)
+    if allow_sqlite:
+        allowed.update(_SUPPORTED_TEST_DB_DRIVERS)
+
+    if driver not in allowed:
+        raise RuntimeError(
+            f"Unsupported database dialect {parsed.drivername!r}. "
+            "Supported dialects: 'mysql+pymysql' and 'postgresql+psycopg'."
+        )
+
+    if driver not in _SUPPORTED_TEST_DB_DRIVERS:
+        host = (parsed.host or "").strip()
+        if not host or ("[" in host and "]" not in host) or not (parsed.database or "").strip():
+            raise RuntimeError("Invalid DATABASE_URL configuration: host and database name are required.")
+
+    return parsed
+
+
+def _apply_postgresql_ssl(parsed_url: URL) -> URL:
+    """Enforce SSL for remote PostgreSQL URLs while respecting explicit stronger verification modes."""
+    if (parsed_url.drivername or "").strip().lower() != "postgresql+psycopg":
+        return parsed_url
+
+    host = (parsed_url.host or "").strip().lower()
+    is_local = host in _LOCAL_DB_HOSTS
+    query = dict(parsed_url.query)
+
+    raw_url_ssl = query.get("sslmode")
+    if isinstance(raw_url_ssl, (list, tuple)):
+        raw_url_ssl = raw_url_ssl[0] if raw_url_ssl else None
+    raw_env_ssl = os.getenv("DB_SSLMODE")
+
+    sslmode: str | None = None
+    if isinstance(raw_url_ssl, str) and raw_url_ssl.strip():
+        sslmode = raw_url_ssl.strip().lower()
+    elif isinstance(raw_env_ssl, str) and raw_env_ssl.strip():
+        sslmode = raw_env_ssl.strip().lower()
+    elif not is_local:
+        sslmode = "require"
+
+    if sslmode is not None:
+        if sslmode not in _VALID_PG_SSLMODES:
+            raise RuntimeError(f"Invalid PostgreSQL sslmode {sslmode!r}.")
+        if not is_local and sslmode not in _SECURE_PG_SSLMODES:
+            raise RuntimeError(
+                "Remote PostgreSQL connections require SSL ('require', 'verify-ca', or 'verify-full')."
+            )
+        query["sslmode"] = sslmode
+
+    sslrootcert = (os.getenv("DB_SSLROOTCERT") or "").strip()
+    if sslrootcert and "sslrootcert" not in query:
+        query["sslrootcert"] = sslrootcert
+
+    return parsed_url.set(query=query)
+
+
+def _build_database_engine_options(
+    parsed_url: URL,
+    user_options: dict | None = None,
+) -> dict:
+    """Build conservative SQLAlchemy pooling and Supavisor-compatible connect_args options."""
+    driver = (parsed_url.drivername or "").strip().lower()
+    if driver in _SUPPORTED_TEST_DB_DRIVERS:
+        return dict(user_options) if user_options else {}
+
+    pool_pre_ping = _parse_bool_env(os.getenv("DB_POOL_PRE_PING"), default=True)
+    use_nullpool = _parse_bool_env(os.getenv("DB_POOL_USE_NULLPOOL"), default=False)
+    pool_size = _parse_positive_int_env(os.getenv("DB_POOL_SIZE"), default=5)
+    max_overflow = _parse_non_negative_int_setting(
+        os.getenv("DB_MAX_OVERFLOW"),
+        setting_name="DB_MAX_OVERFLOW",
+        default=5,
+    )
+    pool_recycle = _parse_positive_int_env(os.getenv("DB_POOL_RECYCLE"), default=300)
+    pool_timeout = _parse_positive_int_env(os.getenv("DB_POOL_TIMEOUT"), default=30)
+    connect_timeout = _parse_positive_int_env(os.getenv("DB_CONNECT_TIMEOUT"), default=10)
+
+    options: dict = {"pool_pre_ping": pool_pre_ping}
+    if use_nullpool:
+        options["poolclass"] = NullPool
+    else:
+        options["pool_size"] = pool_size
+        options["max_overflow"] = max_overflow
+        options["pool_recycle"] = pool_recycle
+        options["pool_timeout"] = pool_timeout
+
+    connect_args: dict = {"connect_timeout": connect_timeout}
+    if driver == "postgresql+psycopg":
+        pooler_mode = (os.getenv("DB_POOLER_MODE") or "auto").strip().lower() or "auto"
+        if pooler_mode not in _VALID_DB_POOLER_MODES:
+            raise RuntimeError(
+                f"Invalid DB_POOLER_MODE {pooler_mode!r}. "
+                "Expected 'auto', 'session', 'transaction', or 'direct'."
+            )
+        is_transaction_pooler = (
+            pooler_mode == "transaction"
+            or (pooler_mode == "auto" and parsed_url.port == 6543)
+        )
+        if is_transaction_pooler:
+            # Supavisor transaction pooling multiplexes backend connections per transaction.
+            connect_args["prepare_threshold"] = None
+
+    if user_options:
+        user_copy = dict(user_options)
+        user_connect_args = user_copy.pop("connect_args", None)
+        options.update(user_copy)
+        if isinstance(user_connect_args, dict):
+            connect_args.update(user_connect_args)
+        if options.get("poolclass") is NullPool:
+            for pool_key in ("pool_size", "max_overflow", "pool_recycle", "pool_timeout"):
+                options.pop(pool_key, None)
+
+    options["connect_args"] = connect_args
+    return options
+
+
+def _resolve_database_settings(
+    test_config: dict | None = None,
+) -> tuple[str, dict]:
+    """Resolve database URI and SQLAlchemy engine options from test_config, DATABASE_URL, or DB_* MySQL fallback."""
+    user_engine_options = (
+        test_config.get("SQLALCHEMY_ENGINE_OPTIONS")
+        if isinstance(test_config, dict)
+        else None
+    )
+
+    if isinstance(test_config, dict) and "SQLALCHEMY_DATABASE_URI" in test_config:
+        raw_uri = test_config["SQLALCHEMY_DATABASE_URI"]
+        parsed_url = _normalize_database_url(str(raw_uri), allow_sqlite=True)
+        driver = (parsed_url.drivername or "").strip().lower()
+        if driver in _SUPPORTED_TEST_DB_DRIVERS:
+            return str(raw_uri), _build_database_engine_options(parsed_url, user_engine_options)
+        resolved_url = _apply_postgresql_ssl(parsed_url)
+        return (
+            resolved_url.render_as_string(hide_password=False),
+            _build_database_engine_options(resolved_url, user_engine_options),
+        )
+
+    raw_database_url = (os.getenv("DATABASE_URL") or "").strip()
+    required_vars = ["SECRET_KEY"] if raw_database_url else ["DB_NAME", "DB_USER", "DB_PASSWORD", "SECRET_KEY"]
     missing = [key for key in required_vars if not os.getenv(key)]
     if missing and test_config is None:
         raise RuntimeError(
             "Missing environment variables: " + ", ".join(missing)
         )
 
-    if test_config and "SQLALCHEMY_DATABASE_URI" in test_config:
-        database_url = test_config["SQLALCHEMY_DATABASE_URI"]
+    if raw_database_url:
+        parsed_url = _normalize_database_url(raw_database_url, allow_sqlite=False)
+        resolved_url = _apply_postgresql_ssl(parsed_url)
     else:
-        database_url = URL.create(
+        raw_port = (os.getenv("DB_PORT") or "3306").strip()
+        try:
+            db_port = int(raw_port)
+        except ValueError:
+            raise RuntimeError("Invalid DB_PORT configuration: must be an integer.") from None
+        if db_port < 1 or db_port > 65535:
+            raise RuntimeError("Invalid DB_PORT configuration: must be between 1 and 65535.")
+
+        resolved_url = URL.create(
             drivername="mysql+pymysql",
             username=os.getenv("DB_USER"),
             password=os.getenv("DB_PASSWORD"),
-            host=os.getenv("DB_HOST", "127.0.0.1"),
-            port=int(os.getenv("DB_PORT", "3306")),
+            host=(os.getenv("DB_HOST") or "127.0.0.1").strip() or "127.0.0.1",
+            port=db_port,
             database=os.getenv("DB_NAME"),
         )
 
+    return (
+        resolved_url.render_as_string(hide_password=False),
+        _build_database_engine_options(resolved_url, user_engine_options),
+    )
+
+
+def create_app(test_config: dict | None = None):
+    app = Flask(__name__)
+
+    database_url, database_engine_options = _resolve_database_settings(test_config)
+
     app.config["SECRET_KEY"] = os.getenv("SECRET_KEY")
     app.config["SQLALCHEMY_DATABASE_URI"] = database_url
+    app.config["SQLALCHEMY_ENGINE_OPTIONS"] = database_engine_options
     app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
     app.config["JWT_SECRET_KEY"] = os.getenv("SECRET_KEY")
     app.config["JWT_ACCESS_TOKEN_EXPIRES"] = timedelta(minutes=15)
@@ -545,6 +729,8 @@ def create_app(test_config: dict | None = None):
 
     if test_config:
         app.config.update(test_config)
+        app.config["SQLALCHEMY_DATABASE_URI"] = database_url
+        app.config["SQLALCHEMY_ENGINE_OPTIONS"] = database_engine_options
 
     _configure_trusted_proxies(app)
 
@@ -582,6 +768,7 @@ def create_app(test_config: dict | None = None):
         customers_bp,
         expenses_bp,
         feedback_bp,
+        finance_bp,
         notifications_bp,
         owner_settings_bp,
         payments_bp,
@@ -590,6 +777,7 @@ def create_app(test_config: dict | None = None):
         reports_bp,
         room_categories_bp,
         rooms_bp,
+        team_bp,
         webhooks_bp,
     )
 
@@ -600,6 +788,7 @@ def create_app(test_config: dict | None = None):
     app.register_blueprint(customers_bp)
     app.register_blueprint(expenses_bp)
     app.register_blueprint(feedback_bp)
+    app.register_blueprint(finance_bp)
     app.register_blueprint(notifications_bp)
     app.register_blueprint(owner_settings_bp)
     app.register_blueprint(payments_bp)
@@ -608,6 +797,7 @@ def create_app(test_config: dict | None = None):
     app.register_blueprint(reports_bp)
     app.register_blueprint(room_categories_bp)
     app.register_blueprint(rooms_bp)
+    app.register_blueprint(team_bp)
     app.register_blueprint(webhooks_bp)
     register_cli_commands(app)
 

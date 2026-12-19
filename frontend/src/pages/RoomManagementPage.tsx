@@ -86,6 +86,7 @@ export function RoomManagementPage() {
   const [acFilter, setAcFilter] = useState<AcFilterValue>("all");
   const [statusFilter, setStatusFilter] = useState<RoomStatus | "">("");
   const [activeOnlyFilter, setActiveOnlyFilter] = useState<"" | "true" | "false">("");
+  const [searchQuery, setSearchQuery] = useState<string>("");
 
   const [feedbackBanner, setFeedbackBanner] = useState<{
     type: "success" | "error";
@@ -137,10 +138,11 @@ export function RoomManagementPage() {
           status: statusFilter,
           is_active: isActiveParam,
           is_ac: isAcParam,
+          q: searchQuery,
         },
         signal
       ),
-    [selectedBranchId, selectedCategoryId, statusFilter, isActiveParam, isAcParam]
+    [selectedBranchId, selectedCategoryId, statusFilter, isActiveParam, isAcParam, searchQuery]
   );
 
   const branchOptions = useMemo(() => {
@@ -178,6 +180,7 @@ export function RoomManagementPage() {
     setAcFilter("all");
     setStatusFilter("");
     setActiveOnlyFilter("");
+    setSearchQuery("");
   };
 
   const openCreateRoom = () => {
@@ -299,7 +302,8 @@ export function RoomManagementPage() {
       categoryFilter ||
       acFilter !== "all" ||
       statusFilter ||
-      activeOnlyFilter
+      activeOnlyFilter ||
+      Boolean(searchQuery.trim())
   );
 
   return (
@@ -410,7 +414,7 @@ export function RoomManagementPage() {
                   </div>
                   <div className="rate-subtext" style={{ marginTop: "4px" }}>
                     Available now: {item.available_ac_rooms} AC / {item.available_non_ac_rooms}{" "}
-                    Non-AC ({item.active_rooms_total} active total)
+                    Non-AC · Reserved: {(item.reserved_ac_rooms ?? 0) + (item.reserved_non_ac_rooms ?? 0)} ({item.active_rooms_total} active total)
                   </div>
                 </CardBody>
               </Card>
@@ -453,6 +457,13 @@ export function RoomManagementPage() {
                 <div className="price-figure">{summary.available}</div>
               </div>
               <div className="pricing-tile">
+                <div className="field-label">Reserved Upcoming</div>
+                <div className="price-figure">
+                  {(inventorySummaryState.data?.totals?.reserved_ac_rooms ?? 0) +
+                    (inventorySummaryState.data?.totals?.reserved_non_ac_rooms ?? 0)}
+                </div>
+              </div>
+              <div className="pricing-tile">
                 <div className="field-label">AC / Non-AC</div>
                 <div className="price-figure" style={{ fontSize: "1.25rem" }}>
                   {summary.ac} AC &middot; {summary.nonAc} Non-AC
@@ -466,6 +477,21 @@ export function RoomManagementPage() {
 
             {/* Filter Toolbar */}
             <div className="filter-bar filter-bar-inventory" role="region" aria-label="Inventory filters">
+              <div className="field-group" style={{ minWidth: "200px" }}>
+                <label htmlFor="inv-room-search" className="field-label">
+                  Search Room Number / Floor
+                </label>
+                <div style={{ position: "relative" }}>
+                  <input
+                    id="inv-room-search"
+                    type="search"
+                    className="input"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="e.g. 101 or floor"
+                  />
+                </div>
+              </div>
               {isOwner ? (
                 <div className="field-group">
                   <label htmlFor="inv-branch-filter" className="field-label">

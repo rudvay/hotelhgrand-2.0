@@ -118,7 +118,7 @@ def seed_approved_production_pricing_core(bind) -> dict:
     owner_id = int(owner_row[0]) if owner_row is not None else None
 
     specs = build_approved_rule_specs()
-    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    now_utc = datetime.now(timezone.utc)
     rules_created = 0
     rules_skipped = 0
 
@@ -138,13 +138,13 @@ def seed_approved_production_pricing_core(bind) -> dict:
         sa.Column("weekday", sa.Integer),
         sa.Column("special_name", sa.String(120)),
         sa.Column("special_inclusions", sa.String(255)),
-        sa.Column("valid_from", sa.DateTime),
-        sa.Column("valid_until", sa.DateTime),
+        sa.Column("valid_from", sa.DateTime(timezone=True)),
+        sa.Column("valid_until", sa.DateTime(timezone=True)),
         sa.Column("is_active", sa.Boolean),
         sa.Column("created_by_user_id", sa.Integer),
         sa.Column("updated_by_user_id", sa.Integer),
-        sa.Column("created_at", sa.DateTime),
-        sa.Column("updated_at", sa.DateTime),
+        sa.Column("created_at", sa.DateTime(timezone=True)),
+        sa.Column("updated_at", sa.DateTime(timezone=True)),
     )
     audit_table = sa.Table(
         "pricing_audit_logs",
@@ -157,7 +157,7 @@ def seed_approved_production_pricing_core(bind) -> dict:
         sa.Column("previous_snapshot", sa.JSON),
         sa.Column("new_snapshot", sa.JSON),
         sa.Column("change_note", sa.String(255)),
-        sa.Column("created_at", sa.DateTime),
+        sa.Column("created_at", sa.DateTime(timezone=True)),
     )
 
     for branch_id, _branch_name in branches_rows:
@@ -172,39 +172,27 @@ def seed_approved_production_pricing_core(bind) -> dict:
         category_id = int(cat_row[0]) if cat_row is not None else None
 
         for spec in specs:
-            if spec["weekday"] is None:
-                existing = bind.execute(
-                    sa.text(
-                        "SELECT id FROM branch_pricing_rules "
-                        "WHERE branch_id = :branch_id "
-                        "AND (:category_id IS NULL AND category_id IS NULL OR category_id = :category_id) "
-                        "AND is_ac = :is_ac AND duration_hours = :duration_hours "
-                        "AND weekday IS NULL AND is_active = 1 LIMIT 1"
+            lookup_stmt = (
+                sa.select(rules_table.c.id)
+                .where(
+                    rules_table.c.branch_id == branch_id,
+                    (
+                        rules_table.c.category_id.is_(None)
+                        if category_id is None
+                        else rules_table.c.category_id == category_id
                     ),
-                    {
-                        "branch_id": branch_id,
-                        "category_id": category_id,
-                        "is_ac": spec["is_ac"],
-                        "duration_hours": spec["duration_hours"],
-                    },
-                ).first()
-            else:
-                existing = bind.execute(
-                    sa.text(
-                        "SELECT id FROM branch_pricing_rules "
-                        "WHERE branch_id = :branch_id "
-                        "AND (:category_id IS NULL AND category_id IS NULL OR category_id = :category_id) "
-                        "AND is_ac = :is_ac AND duration_hours = :duration_hours "
-                        "AND weekday = :weekday AND is_active = 1 LIMIT 1"
+                    rules_table.c.is_ac.is_(bool(spec["is_ac"])),
+                    rules_table.c.duration_hours == spec["duration_hours"],
+                    (
+                        rules_table.c.weekday.is_(None)
+                        if spec["weekday"] is None
+                        else rules_table.c.weekday == spec["weekday"]
                     ),
-                    {
-                        "branch_id": branch_id,
-                        "category_id": category_id,
-                        "is_ac": spec["is_ac"],
-                        "duration_hours": spec["duration_hours"],
-                        "weekday": spec["weekday"],
-                    },
-                ).first()
+                    rules_table.c.is_active.is_(True),
+                )
+                .limit(1)
+            )
+            existing = bind.execute(lookup_stmt).first()
 
             if existing is not None:
                 rules_skipped += 1

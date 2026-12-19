@@ -471,7 +471,7 @@ export function GuestPaymentPageView({
                 </div>
 
                 <div className="payment-policy-box" role="note">
-                  <div className="avail-banner-title" style={{ color: "var(--color-primary)" }}>
+                  <div className="avail-banner-title" style={{ color: "var(--color-accent-text)" }}>
                     <Lock size={16} aria-hidden="true" />
                     100% Online Payment Policy
                   </div>

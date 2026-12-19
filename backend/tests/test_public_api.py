@@ -424,7 +424,9 @@ class TestPublicCatalogAndAvailabilityAPI(unittest.TestCase):
             )
 
     def test_public_availability_validation_filtering_overlaps_and_pricing_match(self):
-        t_in = datetime(2026, 12, 18, 10, 0, tzinfo=timezone.utc)
+        t_in = datetime.now(timezone.utc).replace(
+            minute=0, second=0, microsecond=0
+            ) + timedelta(days=1)
         t_out = t_in + timedelta(hours=2)
 
         # Validation failures (400 / 404)

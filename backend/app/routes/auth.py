@@ -1,3 +1,5 @@
+import secrets
+import string
 from datetime import datetime, timezone
 
 from flask import Blueprint, current_app, jsonify, request
@@ -23,6 +25,7 @@ from app.auth.validators import (
 )
 from app.extensions import db
 from app.models import Branch, TokenBlocklist, User
+from app.models.base import utcnow
 from app.routes.helpers import (
     build_user_phone_search_clauses,
     check_rate_limit_buckets,
@@ -316,6 +319,9 @@ def login():
     if rate_limits_enabled:
         clear_rate_limit_buckets(_AUTH_RATE_LIMIT_EXTENSION, [acct_bucket_key])
 
+    user.last_login_at = utcnow()
+    db.session.commit()
+
     claims = _build_token_claims(user)
     identity = str(user.id)
     access_token = create_access_token(identity=identity, additional_claims=claims)
@@ -584,6 +590,82 @@ def _load_target_branch_manager(manager_id: int) -> tuple[User | None, tuple | N
     return manager, None
 
 
+@auth_bp.route("/change-password", methods=["POST"])
+@authenticated_required
+def change_own_password():
+    """Allow the signed-in user to change their own password and clear first-login flag."""
+    user = get_current_user()
+    payload, err = _get_json_body()
+    if err is not None:
+        return err
+
+    current_password = payload.get("current_password")
+    if not isinstance(current_password, str) or not current_password:
+        return _json_error("validation_error", "current_password is required.", 400)
+
+    if not user.check_password(current_password):
+        return _json_error("invalid_credentials", "Current password is incorrect.", 401)
+
+    new_password = payload.get("new_password")
+    password_err = validate_password(new_password)
+    if password_err:
+        return _json_error("validation_error", password_err, 400)
+
+    if new_password == current_password:
+        return _json_error(
+            "validation_error",
+            "New password must differ from the current password.",
+            400,
+        )
+
+    now = utcnow()
+    user.set_password(new_password)
+    user.must_change_password = False
+    user.password_changed_at = now
+    user.token_version = (user.token_version or 1) + 1
+    db.session.commit()
+
+    claims = _build_token_claims(user)
+    identity = str(user.id)
+    access_token = create_access_token(identity=identity, additional_claims=claims)
+    refresh_token = create_refresh_token(identity=identity, additional_claims=claims)
+
+    user_data = user.to_dict()
+    if user.branch is not None:
+        user_data["branch"] = {
+            "id": user.branch.id,
+            "code": user.branch.code,
+            "name": user.branch.name,
+            "city": user.branch.city,
+        }
+
+    return (
+        jsonify(
+            {
+                "message": "Password updated successfully.",
+                "access_token": access_token,
+                "refresh_token": refresh_token,
+                "token_type": "Bearer",
+                "user": user_data,
+            }
+        ),
+        200,
+    )
+
+
+def _generate_secure_temporary_password() -> str:
+    """Generate a high-entropy 16-character temporary password satisfying complexity rules."""
+    upper = secrets.choice(string.ascii_uppercase)
+    lower = secrets.choice(string.ascii_lowercase)
+    digit = secrets.choice(string.digits)
+    symbol = secrets.choice("!@#$%^&*")
+    pool = string.ascii_letters + string.digits + "!@#$%^&*"
+    rest = [secrets.choice(pool) for _ in range(12)]
+    chars = [upper, lower, digit, symbol, *rest]
+    secrets.SystemRandom().shuffle(chars)
+    return "".join(chars)
+
+
 @auth_bp.route("/branch-managers", methods=["GET"])
 @owner_required
 def list_branch_managers():
@@ -703,6 +785,17 @@ def provision_branch_manager():
     if dup_err is not None:
         return dup_err
 
+    must_change_pw = False
+    if "must_change_password" in payload:
+        mc_val, mc_err = parse_bool(
+            payload.get("must_change_password"),
+            "must_change_password",
+            allow_null=False,
+        )
+        if mc_err is not None:
+            return mc_err
+        must_change_pw = bool(mc_val)
+
     manager = User(
         full_name=full_name,
         email=email,
@@ -712,6 +805,7 @@ def provision_branch_manager():
         branch_id=branch.id,
         branch=branch,
         is_active=True,
+        must_change_password=must_change_pw,
     )
     manager.set_password(password)
 
@@ -893,3 +987,57 @@ def update_branch_manager_status(manager_id: int):
         ),
         200,
     )
+
+
+@auth_bp.route("/branch-managers/<int:manager_id>/reset-password", methods=["POST"])
+@owner_required
+def reset_branch_manager_password(manager_id: int):
+    """Owner-only endpoint to reset a branch_manager password, force change on next login, and revoke active sessions."""
+    manager, err = _load_target_branch_manager(manager_id)
+    if err is not None:
+        return err
+
+    payload = request.get_json(silent=True)
+    if payload is None:
+        payload = {}
+    if not isinstance(payload, dict):
+        return _json_error("invalid_request", "Request body must be a valid JSON object.", 400)
+
+    raw_temp = payload.get("temporary_password")
+    if raw_temp is None:
+        raw_temp = payload.get("password")
+
+    generated = False
+    if raw_temp is None or (isinstance(raw_temp, str) and not raw_temp.strip()):
+        temp_password = _generate_secure_temporary_password()
+        generated = True
+    else:
+        pw_err = validate_password(raw_temp)
+        if pw_err:
+            return _json_error("validation_error", pw_err, 400)
+        temp_password = raw_temp
+
+    require_change = True
+    if "require_password_change" in payload:
+        req_val, req_err = parse_bool(
+            payload.get("require_password_change"),
+            "require_password_change",
+            allow_null=False,
+        )
+        if req_err is not None:
+            return req_err
+        require_change = bool(req_val)
+
+    manager.set_password(temp_password)
+    manager.must_change_password = require_change
+    manager.password_changed_at = utcnow()
+    manager.token_version = (manager.token_version or 1) + 1
+    db.session.commit()
+
+    response_payload = {
+        "message": "Branch manager password reset successfully.",
+        "branch_manager": _serialize_branch_manager(manager),
+    }
+    if generated:
+        response_payload["temporary_password"] = temp_password
+    return jsonify(response_payload), 200

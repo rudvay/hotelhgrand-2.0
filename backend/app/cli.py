@@ -1,4 +1,7 @@
 import hashlib
+import os
+import secrets
+import string
 
 import click
 from sqlalchemy.exc import IntegrityError
@@ -92,11 +95,18 @@ def audit_and_backfill_user_phone_e164(
     backfilled_count = 0
     if apply and eligible_updates:
         try:
+            users_table = User.__table__
             for uid, e164 in eligible_updates:
-                user = db.session.get(User, uid)
-                if user is not None and user.phone_e164 is None:
-                    user.phone_e164 = e164
-                    backfilled_count += 1
+                res = db.session.execute(
+                    db.update(users_table)
+                    .where(
+                        users_table.c.id == uid,
+                        users_table.c.phone_e164.is_(None),
+                    )
+                    .values(phone_e164=e164)
+                )
+                if res.rowcount:
+                    backfilled_count += int(res.rowcount)
             db.session.commit()
         except IntegrityError as exc:
             db.session.rollback()
@@ -355,3 +365,89 @@ def register_cli_commands(app) -> None:
                 f"  UNRESOLVED user_id={rec['user_id']} role={rec['role']} "
                 f"active={rec['is_active']} reason={rec['reason']} phone={rec['masked_phone']}"
             )
+
+    @app.cli.command("provision-demo-managers")
+    @click.option(
+        "--force-reset",
+        is_flag=True,
+        default=False,
+        help="Reset existing demo manager passwords and require password change on next login.",
+    )
+    def provision_demo_managers_command(force_reset: bool):
+        """Provision one branch_manager account per approved HotelHGrand branch with first-login password change."""
+        branch_specs = (
+            ("HGR-HYD-01", "Hastinapuram", "manager.hastinapuram@hotelhgrand.in", "HOTELHGRAND_DEMO_MGR_HGR_HYD_01_PASSWORD"),
+            ("HGR-HYD-02", "Panjagutta", "manager.panjagutta@hotelhgrand.in", "HOTELHGRAND_DEMO_MGR_HGR_HYD_02_PASSWORD"),
+            ("HGR-HYD-03", "Hayathnagar", "manager.hayathnagar@hotelhgrand.in", "HOTELHGRAND_DEMO_MGR_HGR_HYD_03_PASSWORD"),
+            ("HGR-HYD-04", "LB Nagar", "manager.lbnagar@hotelhgrand.in", "HOTELHGRAND_DEMO_MGR_HGR_HYD_04_PASSWORD"),
+        )
+        shared_env_pw = (os.getenv("HOTELHGRAND_DEMO_MANAGER_PASSWORD") or "").strip()
+
+        def _gen_temp_pw() -> str:
+            upper = secrets.choice(string.ascii_uppercase)
+            lower = secrets.choice(string.ascii_lowercase)
+            digit = secrets.choice(string.digits)
+            symbol = secrets.choice("!@#$%^&*")
+            pool = string.ascii_letters + string.digits + "!@#$%^&*"
+            chars = [upper, lower, digit, symbol, *[secrets.choice(pool) for _ in range(12)]]
+            secrets.SystemRandom().shuffle(chars)
+            return "".join(chars)
+
+        created = 0
+        updated = 0
+        skipped = 0
+        for code, display_name, email, env_var in branch_specs:
+            branch = db.session.execute(
+                db.select(Branch).where(Branch.code == code)
+            ).scalar_one_or_none()
+            if branch is None:
+                raise click.ClickException(
+                    f"Required branch {code} ({display_name}) was not found."
+                )
+
+            existing = db.session.execute(
+                db.select(User).where(User.email == email)
+            ).scalar_one_or_none()
+            raw_pw = (os.getenv(env_var) or "").strip() or shared_env_pw
+            pw_source = "env" if raw_pw else "generated"
+            if not raw_pw:
+                raw_pw = _gen_temp_pw()
+            else:
+                pw_err = validate_password(raw_pw)
+                if pw_err:
+                    raise click.ClickException(f"Configured password for {email} is invalid: {pw_err}")
+
+            if existing is not None:
+                if force_reset:
+                    existing.branch_id = branch.id
+                    existing.role = "branch_manager"
+                    existing.is_active = True
+                    existing.set_password(raw_pw)
+                    existing.must_change_password = True
+                    existing.token_version = (existing.token_version or 1) + 1
+                    updated += 1
+                    msg = f"RESET {email} (branch={code}, source={pw_source}, must_change_password=True)"
+                    click.echo(msg)
+                else:
+                    skipped += 1
+                    click.echo(f"SKIPPED {email} (already exists for branch={code})")
+                continue
+
+            manager = User(
+                full_name=f"{display_name} Branch Manager",
+                email=email,
+                role="branch_manager",
+                branch_id=branch.id,
+                is_active=True,
+                must_change_password=True,
+            )
+            manager.set_password(raw_pw)
+            db.session.add(manager)
+            created += 1
+            msg = f"CREATED {email} (branch={code}, source={pw_source}, must_change_password=True)"
+            click.echo(msg)
+
+        db.session.commit()
+        click.echo(
+            f"Demo branch managers summary: created={created}, reset={updated}, skipped={skipped}."
+        )

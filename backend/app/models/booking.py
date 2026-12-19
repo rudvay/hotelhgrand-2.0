@@ -3,7 +3,12 @@ from decimal import Decimal
 from sqlalchemy import CheckConstraint, Index, inspect as sa_inspect, text
 
 from app.extensions import db
-from app.models.base import TimestampMixin, assert_same_branch, resolve_related_instance
+from app.models.base import (
+    TimestampMixin,
+    assert_same_branch,
+    ensure_utc,
+    resolve_related_instance,
+)
 
 BOOKING_TYPES = ("hourly", "full_day")
 BOOKING_SOURCES = ("online", "offline", "walk_in")
@@ -227,11 +232,9 @@ class Booking(TimestampMixin, db.Model):
 
         if self.check_in_at is None or self.check_out_at is None:
             raise ValueError("Booking 'check_in_at' and 'check_out_at' are required.")
-        if (self.check_in_at.tzinfo is None) != (self.check_out_at.tzinfo is None):
-            raise ValueError(
-                "Booking 'check_in_at' and 'check_out_at' must both be timezone-aware or both naive."
-            )
-        if self.check_out_at <= self.check_in_at:
+        ci_utc = ensure_utc(self.check_in_at)
+        co_utc = ensure_utc(self.check_out_at)
+        if co_utc <= ci_utc:
             raise ValueError("Booking 'check_out_at' must be after 'check_in_at'.")
 
         guest_count = self.guest_count if self.guest_count is not None else 1

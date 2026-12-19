@@ -245,8 +245,8 @@ def list_public_pricing_packages_for_option(
                 "is_special": rule.weekday is not None,
                 "special_name": rule.special_name,
                 "special_inclusions": rule.special_inclusions,
-                "valid_from": rule.valid_from.isoformat() if rule.valid_from else None,
-                "valid_until": rule.valid_until.isoformat() if rule.valid_until else None,
+                "valid_from": _ensure_utc(rule.valid_from).isoformat() if rule.valid_from else None,
+                "valid_until": _ensure_utc(rule.valid_until).isoformat() if rule.valid_until else None,
             }
         )
     return serialized
@@ -328,8 +328,8 @@ def list_public_weekday_offers_for_option(
                 "is_special": True,
                 "special_name": rule.special_name,
                 "special_inclusions": rule.special_inclusions,
-                "valid_from": rule.valid_from.isoformat() if rule.valid_from else None,
-                "valid_until": rule.valid_until.isoformat() if rule.valid_until else None,
+                "valid_from": _ensure_utc(rule.valid_from).isoformat() if rule.valid_from else None,
+                "valid_until": _ensure_utc(rule.valid_until).isoformat() if rule.valid_until else None,
             }
         )
     return serialized

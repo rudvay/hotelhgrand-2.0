@@ -36,6 +36,7 @@ from app.services.availability import (
     lock_booking_payments_for_update as _lock_booking_payments_for_update,
     to_money_decimal as _to_decimal,
 )
+from app.services.notification_service import notify_payment_failed, notify_payment_succeeded
 
 payments_bp = Blueprint("payments", __name__, url_prefix="/api")
 
@@ -330,6 +331,9 @@ def create_payment():
         )
 
         db.session.add(payment)
+        db.session.flush()
+        if target_status == "completed":
+            notify_payment_succeeded(booking, payment)
         db.session.commit()
     except ValueError as exc:
         db.session.rollback()
@@ -695,8 +699,10 @@ def update_payment_status(payment_id: int):
 
             payment.status = "completed"
             payment.paid_at = utcnow()
+            notify_payment_succeeded(booking, payment)
         elif target_status == "failed":
             payment.status = "failed"
+            notify_payment_failed(booking, payment_id=payment.id, reason="Marked failed by staff")
 
         if notes_supplied:
             payment.notes = notes

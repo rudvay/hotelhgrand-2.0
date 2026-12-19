@@ -6,6 +6,7 @@ import type {
   CreateRoomPayload,
   PricingAuditLogsResponse,
   PublicAvailabilityResponse,
+  RoomBookingHistoryResponse,
   RoomCategory,
   RoomCategoryPayload,
   RoomInventorySummaryResponse,
@@ -21,6 +22,7 @@ export interface StaffRoomsFilters {
   status?: RoomStatus | "";
   is_active?: boolean | null;
   is_ac?: boolean | null;
+  q?: string;
 }
 
 export interface StaffAvailabilityParams {
@@ -47,10 +49,24 @@ export async function fetchStaffRooms(
       status: filters?.status || undefined,
       is_active: filters?.is_active,
       is_ac: filters?.is_ac,
+      q: filters?.q?.trim() || undefined,
     },
     signal,
   });
   return data.rooms;
+}
+
+export async function fetchRoomBookingHistory(
+  roomId: number,
+  page = 1,
+  limit = 15,
+  signal?: AbortSignal
+): Promise<RoomBookingHistoryResponse> {
+  return apiGet<RoomBookingHistoryResponse>(`/rooms/${roomId}/bookings`, {
+    auth: true,
+    params: { page, limit },
+    signal,
+  });
 }
 
 export async function fetchStaffRoom(roomId: number, signal?: AbortSignal): Promise<StaffRoom> {

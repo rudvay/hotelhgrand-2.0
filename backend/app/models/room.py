@@ -1,6 +1,7 @@
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import CheckConstraint, UniqueConstraint, text
+import sqlalchemy as sa
+from sqlalchemy import CheckConstraint, UniqueConstraint
 from sqlalchemy.orm import validates
 from sqlalchemy.types import TypeDecorator
 
@@ -137,8 +138,8 @@ class Room(TimestampMixin, db.Model):
         server_default="available",
         index=True,
     )
-    is_active = db.Column(db.Boolean, nullable=False, default=True, server_default=text("1"))
-    is_ac = db.Column(db.Boolean, nullable=False, default=True, server_default=text("1"))
+    is_active = db.Column(db.Boolean, nullable=False, default=True, server_default=sa.true())
+    is_ac = db.Column(db.Boolean, nullable=False, default=True, server_default=sa.true())
     amenities = db.Column(_AmenitiesJSON, nullable=True, default=list)
     hourly_rate = db.Column(db.Numeric(10, 2), nullable=True)
     full_day_rate = db.Column(db.Numeric(10, 2), nullable=True)

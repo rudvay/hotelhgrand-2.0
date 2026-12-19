@@ -1,10 +1,19 @@
-from sqlalchemy import CheckConstraint, Index, UniqueConstraint, text
+import sqlalchemy as sa
+from sqlalchemy import CheckConstraint, Index, UniqueConstraint
 
 from app.extensions import db
 from app.models.base import TimestampMixin, assert_same_branch, resolve_related_instance
 
 NOTIFICATION_TYPES = (
     "guest_booking_confirmed",
+    "booking_created",
+    "booking_cancelled",
+    "booking_checked_in",
+    "booking_checked_out",
+    "payment_succeeded",
+    "payment_failed",
+    "room_unavailable",
+    "maintenance_reported",
     "late_payment_after_cancellation",
     "partially_paid_no_show_review",
 )
@@ -17,12 +26,19 @@ class DashboardNotification(TimestampMixin, db.Model):
     __table_args__ = (
         UniqueConstraint("event_key", name="uq_dashboard_notifications_event_key"),
         CheckConstraint(
-            "notification_type IN ('guest_booking_confirmed', 'late_payment_after_cancellation', 'partially_paid_no_show_review')",
+            "notification_type IN ('guest_booking_confirmed', 'booking_created', 'booking_cancelled', "
+            "'booking_checked_in', 'booking_checked_out', 'payment_succeeded', 'payment_failed', "
+            "'room_unavailable', 'maintenance_reported', 'late_payment_after_cancellation', "
+            "'partially_paid_no_show_review')",
             name="ck_dashboard_notifications_type_valid",
         ),
         Index(
             "ix_dashboard_notifications_booking_id",
             "booking_id",
+        ),
+        Index(
+            "ix_dashboard_notifications_room_id",
+            "room_id",
         ),
         Index(
             "ix_dashboard_notifications_branch_read_created",
@@ -47,7 +63,12 @@ class DashboardNotification(TimestampMixin, db.Model):
     booking_id = db.Column(
         db.Integer,
         db.ForeignKey("bookings.id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
+    )
+    room_id = db.Column(
+        db.Integer,
+        db.ForeignKey("rooms.id", ondelete="SET NULL"),
+        nullable=True,
     )
     payment_id = db.Column(
         db.Integer,
@@ -68,7 +89,7 @@ class DashboardNotification(TimestampMixin, db.Model):
         db.Boolean,
         nullable=False,
         default=False,
-        server_default=text("0"),
+        server_default=sa.false(),
         index=True,
     )
     read_at = db.Column(db.DateTime(timezone=True), nullable=True)
@@ -90,6 +111,11 @@ class DashboardNotification(TimestampMixin, db.Model):
         foreign_keys=[booking_id],
         lazy="select",
     )
+    room = db.relationship(
+        "Room",
+        foreign_keys=[room_id],
+        lazy="select",
+    )
     payment = db.relationship(
         "Payment",
         foreign_keys=[payment_id],
@@ -102,9 +128,10 @@ class DashboardNotification(TimestampMixin, db.Model):
     )
 
     def validate(self, session=None) -> None:
-        """Validate notification type, text bounds, and same-branch booking ownership."""
+        """Validate notification type, text bounds, and same-branch ownership."""
         from app.models.booking import Booking
         from app.models.payment import Payment
+        from app.models.room import Room
 
         n_type = (
             self.notification_type
@@ -121,18 +148,38 @@ class DashboardNotification(TimestampMixin, db.Model):
         if not self.message or not str(self.message).strip():
             raise ValueError("DashboardNotification 'message' cannot be empty.")
 
-        booking_obj = resolve_related_instance(self, "booking", "booking_id", Booking, session=session)
-        if booking_obj is None:
-            raise ValueError("DashboardNotification must reference a valid Booking.")
+        booking_obj = None
+        if self.booking_id is not None or self.booking is not None:
+            booking_obj = resolve_related_instance(
+                self, "booking", "booking_id", Booking, session=session
+            )
+            if booking_obj is None:
+                raise ValueError("DashboardNotification must reference a valid Booking.")
+            assert_same_branch(
+                self,
+                booking_obj,
+                "DashboardNotification and its Booking must belong to the same branch.",
+                session=session,
+            )
 
-        assert_same_branch(
-            self,
-            booking_obj,
-            "DashboardNotification and its Booking must belong to the same branch.",
-            session=session,
+        room_obj = None
+        if self.room_id is not None or self.room is not None:
+            room_obj = resolve_related_instance(self, "room", "room_id", Room, session=session)
+            if room_obj is None:
+                raise ValueError("DashboardNotification must reference a valid Room.")
+            assert_same_branch(
+                self,
+                room_obj,
+                "DashboardNotification and its Room must belong to the same branch.",
+                session=session,
+            )
+
+        if booking_obj is None and room_obj is None:
+            raise ValueError("DashboardNotification must reference a Booking or a Room.")
+
+        booking_pk = (
+            booking_obj.id if booking_obj is not None and booking_obj.id is not None else self.booking_id
         )
-
-        booking_pk = booking_obj.id if booking_obj.id is not None else self.booking_id
         if not self.event_key or not str(self.event_key).strip():
             if n_type == "guest_booking_confirmed" and booking_pk is not None:
                 self.event_key = f"guest_booking_confirmed:{booking_pk}"

@@ -11,6 +11,7 @@ from app.auth.validators import (
 )
 from app.extensions import db
 from app.models import User
+from app.models.base import format_utc_iso
 from app.routes.helpers import (
     build_user_phone_search_clauses,
     escape_like_pattern,
@@ -35,7 +36,7 @@ def serialize_customer(user: User) -> dict:
         "email": user.email,
         "phone": user.phone,
         "is_active": bool(user.is_active),
-        "created_at": user.created_at.isoformat() if user.created_at else None,
+        "created_at": format_utc_iso(user.created_at),
     }
 
 

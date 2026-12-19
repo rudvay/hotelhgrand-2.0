@@ -9,7 +9,7 @@ from app.auth.decorators import (
     roles_required,
 )
 from app.extensions import db
-from app.models import NOTIFICATION_TYPES, Booking, DashboardNotification
+from app.models import NOTIFICATION_TYPES, Booking, DashboardNotification, Room
 from app.models.base import utcnow
 from app.routes.helpers import (
     enforce_operations_read_rate_limit,
@@ -39,6 +39,7 @@ def serialize_notification(notification: DashboardNotification) -> dict:
         "id": notification.id,
         "branch_id": notification.branch_id,
         "booking_id": notification.booking_id,
+        "room_id": notification.room_id,
         "payment_id": notification.payment_id,
         "event_key": notification.event_key,
         "notification_type": notification.notification_type,
@@ -71,6 +72,14 @@ def serialize_notification(notification: DashboardNotification) -> dict:
                 if notification.booking.room is not None
                 else None
             ),
+        }
+    if notification.room is not None:
+        data["room"] = {
+            "id": notification.room.id,
+            "room_number": notification.room.room_number,
+            "floor": notification.room.floor,
+            "status": notification.room.status,
+            "is_active": bool(notification.room.is_active),
         }
     return data
 
@@ -125,6 +134,7 @@ def list_notifications():
         db.select(DashboardNotification)
         .options(
             selectinload(DashboardNotification.branch),
+            selectinload(DashboardNotification.room),
             selectinload(DashboardNotification.booking).selectinload(Booking.room),
         )
         .order_by(DashboardNotification.created_at.desc(), DashboardNotification.id.desc())
@@ -191,6 +201,7 @@ def mark_notification_read(notification_id: int):
         db.select(DashboardNotification)
         .options(
             selectinload(DashboardNotification.branch),
+            selectinload(DashboardNotification.room),
             selectinload(DashboardNotification.booking).selectinload(Booking.room),
         )
         .where(DashboardNotification.id == notification_id)
@@ -221,6 +232,54 @@ def mark_notification_read(notification_id: int):
             {
                 "message": "Notification marked as read.",
                 "notification": serialize_notification(notification),
+            }
+        ),
+        200,
+    )
+
+
+@notifications_bp.route("/read-all", methods=["PATCH"])
+@roles_required("owner", "branch_manager")
+def mark_all_notifications_read():
+    """Mark all unread notifications within authorized branch scope as read."""
+    current_user = get_current_user()
+    branch, branch_err = resolve_authorized_branch(
+        request.args.get("branch_id"),
+        current_user,
+        required_for_owner=False,
+        allow_inactive_for_owner=True,
+    )
+    if branch_err is not None:
+        return branch_err
+
+    scoped_branch_id = branch.id if branch is not None else None
+    now = utcnow()
+    stmt = (
+        db.update(DashboardNotification)
+        .where(DashboardNotification.is_read.is_(False))
+        .values(is_read=True, read_at=now, read_by_user_id=current_user.id)
+    )
+    if scoped_branch_id is not None:
+        stmt = stmt.where(DashboardNotification.branch_id == scoped_branch_id)
+
+    try:
+        result = db.session.execute(stmt)
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        return json_error(
+            "database_error",
+            "Could not mark notifications as read.",
+            503,
+        )
+
+    return (
+        jsonify(
+            {
+                "message": "Notifications marked as read.",
+                "marked_count": int(result.rowcount or 0),
+                "unread_count": _count_unread_notifications(scoped_branch_id),
+                "branch_id": scoped_branch_id,
             }
         ),
         200,

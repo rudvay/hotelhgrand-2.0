@@ -1082,7 +1082,7 @@ class TestDay10Migration(unittest.TestCase):
                     upgrade(directory=migrations_dir, revision="head")
                     self.assertEqual(
                         db.session.execute(text("SELECT version_num FROM alembic_version")).scalar_one(),
-                        "f8c2d9a14e70",
+                        "c7a8e1f29d10",
                     )
                     self.assertTrue(sa_inspect(db.engine).has_table("booking_idempotency_records"))
                 finally:

@@ -67,6 +67,7 @@ class Expense(TimestampMixin, db.Model):
     receipt_mime_type = db.Column(db.String(100), nullable=True)
     receipt_size_bytes = db.Column(db.Integer, nullable=True)
     notes = db.Column(db.Text, nullable=True)
+    client_request_id = db.Column(db.String(64), nullable=True, unique=True)
     created_by = db.Column(
         db.Integer,
         db.ForeignKey("users.id", ondelete="RESTRICT"),

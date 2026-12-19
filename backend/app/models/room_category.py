@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+import sqlalchemy as sa
 from sqlalchemy import CheckConstraint, UniqueConstraint, text
 
 from app.extensions import db
@@ -42,7 +43,7 @@ class RoomCategory(TimestampMixin, db.Model):
     base_full_day_rate = db.Column(db.Numeric(10, 2), nullable=True)
     max_occupancy = db.Column(db.Integer, nullable=False, default=2, server_default=text("2"))
     min_booking_hours = db.Column(db.Integer, nullable=False, default=1, server_default=text("1"))
-    is_active = db.Column(db.Boolean, nullable=False, default=True, server_default=text("1"))
+    is_active = db.Column(db.Boolean, nullable=False, default=True, server_default=sa.true())
 
     branch = db.relationship(
         "Branch",

@@ -1,11 +1,12 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { Link, type LinkProps } from "react-router-dom";
 
-export type ButtonVariant = "primary" | "gold" | "secondary" | "ghost";
+export type ButtonVariant = "primary" | "gold" | "accent" | "secondary" | "ghost" | "danger";
 export type ButtonSize = "md" | "sm";
 
 function buildClassName(variant: ButtonVariant, size: ButtonSize, extra?: string): string {
-  const classes = ["btn", `btn-${variant}`];
+  const mappedClass = variant === "danger" ? "ops-btn-danger" : `btn-${variant}`;
+  const classes = ["btn", mappedClass];
   if (size === "sm") {
     classes.push("btn-sm");
   }
@@ -18,6 +19,7 @@ function buildClassName(variant: ButtonVariant, size: ButtonSize, extra?: string
 interface CommonProps {
   variant?: ButtonVariant;
   size?: ButtonSize;
+  loading?: boolean;
   className?: string;
   children: ReactNode;
 }
@@ -25,13 +27,21 @@ interface CommonProps {
 export function Button({
   variant = "primary",
   size = "md",
+  loading = false,
+  disabled,
   className,
   children,
   type = "button",
   ...rest
 }: CommonProps & ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
-    <button type={type} className={buildClassName(variant, size, className)} {...rest}>
+    <button
+      type={type}
+      className={buildClassName(variant, size, className)}
+      disabled={disabled || loading}
+      aria-busy={loading || undefined}
+      {...rest}
+    >
       {children}
     </button>
   );
@@ -43,7 +53,7 @@ export function ButtonLink({
   className,
   children,
   ...rest
-}: CommonProps & LinkProps) {
+}: Omit<CommonProps, "loading"> & LinkProps) {
   return (
     <Link className={buildClassName(variant, size, className)} {...rest}>
       {children}

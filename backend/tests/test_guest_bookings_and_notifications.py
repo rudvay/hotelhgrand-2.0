@@ -966,13 +966,20 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
             403,
         )
 
-        # HYD manager sees only HYD notifications, unread=1
+        # HYD manager sees only HYD notifications (1 guest_booking_confirmed + 1 booking_created = 2 unread)
         hyd_list = self.client.get("/api/notifications", headers=self._auth(self.hyd_tok))
         self.assertEqual(hyd_list.status_code, 200)
         hyd_data = hyd_list.get_json()
-        self.assertEqual(hyd_data["unread_count"], 1)
-        self.assertEqual(len(hyd_data["notifications"]), 1)
-        hyd_notif = hyd_data["notifications"][0]
+        self.assertEqual(hyd_data["unread_count"], 2)
+        self.assertEqual(len(hyd_data["notifications"]), 2)
+        hyd_guest_notifs = [
+            n for n in hyd_data["notifications"] if n["notification_type"] == "guest_booking_confirmed"
+        ]
+        self.assertEqual(len(hyd_guest_notifs), 1)
+        hyd_notif = hyd_guest_notifs[0]
+        hyd_staff_notif = next(
+            n for n in hyd_data["notifications"] if n["notification_type"] == "booking_created"
+        )
         self.assertEqual(hyd_notif["branch_id"], self.branch_hyd.id)
         self.assertEqual(hyd_notif["booking"]["booking_reference"], hyd_ref)
         self.assertEqual(hyd_notif["is_read"], False)
@@ -995,13 +1002,13 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
             403,
         )
 
-        # Owner sees both branches (unread_count=2) and can filter by branch_id
+        # Owner sees both branches (unread_count=3) and can filter by branch_id
         owner_all = self.client.get("/api/notifications", headers=self._auth(self.owner_tok))
         self.assertEqual(owner_all.status_code, 200)
         owner_data = owner_all.get_json()
-        self.assertEqual(owner_data["unread_count"], 2)
-        self.assertEqual(len(owner_data["notifications"]), 2)
-        self.assertEqual(owner_data["pagination"]["total"], 2)
+        self.assertEqual(owner_data["unread_count"], 3)
+        self.assertEqual(len(owner_data["notifications"]), 3)
+        self.assertEqual(owner_data["pagination"]["total"], 3)
 
         lbn_notif = next(
             n for n in owner_data["notifications"] if n["branch_id"] == self.branch_lbn.id
@@ -1024,7 +1031,7 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
             403,
         )
 
-        # HYD manager marks HYD notification read; unread count updates cleanly and call is idempotent
+        # HYD manager marks HYD notifications read; unread count updates cleanly and call is idempotent
         mark_ok = self.client.patch(
             f"/api/notifications/{hyd_notif['id']}/read",
             headers=self._auth(self.hyd_tok),
@@ -1040,6 +1047,12 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
             headers=self._auth(self.hyd_tok),
         )
         self.assertEqual(mark_repeat.status_code, 200)
+
+        mark_staff_ok = self.client.patch(
+            f"/api/notifications/{hyd_staff_notif['id']}/read",
+            headers=self._auth(self.hyd_tok),
+        )
+        self.assertEqual(mark_staff_ok.status_code, 200)
 
         hyd_unread = self.client.get(
             "/api/notifications/unread-count",

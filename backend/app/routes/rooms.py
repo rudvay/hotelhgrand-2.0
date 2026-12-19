@@ -2,7 +2,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from flask import Blueprint, current_app, jsonify, request
-from sqlalchemy import func
+from sqlalchemy import String, cast, func, or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import selectinload
 
@@ -13,16 +13,20 @@ from app.auth.decorators import (
     roles_required,
 )
 from app.extensions import db
-from app.models import Booking, Branch, ROOM_STATUSES, Room, RoomCategory
+from app.models import Booking, Branch, ROOM_STATUSES, Room, RoomCategory, User
+from app.models.base import format_utc_iso, utcnow
 from app.models.room import normalize_amenities
 from app.routes.helpers import (
     enforce_operations_read_rate_limit,
+    escape_like_pattern,
     get_json_body,
     json_error,
+    paginate_select,
     parse_bool,
     parse_int,
     parse_optional_bool_query,
     parse_optional_non_negative_decimal,
+    parse_pagination_params,
     resolve_authorized_branch,
     to_optional_money_float,
 )
@@ -34,6 +38,7 @@ from app.services.availability import (
     validate_booking_type,
     validate_room_booking_consistency,
 )
+from app.services.notification_service import notify_room_status_event
 
 rooms_bp = Blueprint("rooms", __name__, url_prefix="/api/rooms")
 
@@ -75,8 +80,8 @@ def serialize_room(room: Room) -> dict:
         "effective_min_booking_hours": room.effective_min_booking_hours,
         "effective_max_occupancy": room.effective_max_occupancy,
         "notes": room.notes,
-        "created_at": room.created_at.isoformat() if room.created_at else None,
-        "updated_at": room.updated_at.isoformat() if room.updated_at else None,
+        "created_at": format_utc_iso(room.created_at),
+        "updated_at": format_utc_iso(room.updated_at),
     }
     if room.category is not None:
         data["category"] = {
@@ -459,6 +464,8 @@ def get_room_inventory_summary():
             "active_non_ac_rooms": 0,
             "available_ac_rooms": 0,
             "available_non_ac_rooms": 0,
+            "reserved_ac_rooms": 0,
+            "reserved_non_ac_rooms": 0,
             "occupied_ac_rooms": 0,
             "occupied_non_ac_rooms": 0,
             "cleaning_ac_rooms": 0,
@@ -468,6 +475,15 @@ def get_room_inventory_summary():
             "out_of_service_ac_rooms": 0,
             "out_of_service_non_ac_rooms": 0,
         }
+
+    now_utc = utcnow()
+    reserved_stmt = db.select(Booking.room_id).where(
+        Booking.status == "confirmed",
+        Booking.check_out_at > now_utc,
+    )
+    if branch is not None:
+        reserved_stmt = reserved_stmt.where(Booking.branch_id == branch.id)
+    reserved_room_ids = set(db.session.execute(reserved_stmt).scalars().all())
 
     for room in rooms:
         key = (room.branch_id, room.category_id)
@@ -484,6 +500,8 @@ def get_room_inventory_summary():
                 "active_non_ac_rooms": 0,
                 "available_ac_rooms": 0,
                 "available_non_ac_rooms": 0,
+                "reserved_ac_rooms": 0,
+                "reserved_non_ac_rooms": 0,
                 "occupied_ac_rooms": 0,
                 "occupied_non_ac_rooms": 0,
                 "cleaning_ac_rooms": 0,
@@ -504,6 +522,8 @@ def get_room_inventory_summary():
         status_key = f"{room.status}_{ac_suffix}"
         if status_key in bucket:
             bucket[status_key] += 1
+        if room.status == "available" and room.id in reserved_room_ids:
+            bucket[f"reserved_{ac_suffix}"] += 1
 
     items = list(buckets.values())
     totals = {
@@ -513,6 +533,8 @@ def get_room_inventory_summary():
         "active_non_ac_rooms": sum(i["active_non_ac_rooms"] for i in items),
         "available_ac_rooms": sum(i["available_ac_rooms"] for i in items),
         "available_non_ac_rooms": sum(i["available_non_ac_rooms"] for i in items),
+        "reserved_ac_rooms": sum(i["reserved_ac_rooms"] for i in items),
+        "reserved_non_ac_rooms": sum(i["reserved_non_ac_rooms"] for i in items),
     }
     return jsonify({"summary": items, "totals": totals}), 200
 
@@ -562,6 +584,15 @@ def list_rooms():
     if ac_err is not None:
         return ac_err
 
+    raw_q = request.args.get("q")
+    search_term = ""
+    if raw_q is not None:
+        if not isinstance(raw_q, str):
+            return json_error("validation_error", "q must be a string.", 400)
+        search_term = raw_q.strip()
+        if len(search_term) > 80:
+            return json_error("validation_error", "q must not exceed 80 characters.", 400)
+
     stmt = (
         db.select(Room)
         .options(selectinload(Room.category), selectinload(Room.branch))
@@ -577,9 +608,79 @@ def list_rooms():
         stmt = stmt.where(Room.is_active == is_active_filter)
     if is_ac_filter is not None:
         stmt = stmt.where(Room.is_ac == is_ac_filter)
+    if search_term:
+        pattern = f"%{escape_like_pattern(search_term)}%"
+        stmt = stmt.where(
+            or_(
+                Room.room_number.ilike(pattern, escape="\\"),
+                cast(Room.floor, String).ilike(pattern, escape="\\"),
+                Room.notes.ilike(pattern, escape="\\"),
+            )
+        )
 
     rooms = db.session.execute(stmt).scalars().all()
     return jsonify({"rooms": [serialize_room(r) for r in rooms]}), 200
+
+
+@rooms_bp.route("/<int:room_id>/bookings", methods=["GET"])
+@roles_required("owner", "branch_manager")
+def get_room_booking_history(room_id: int):
+    """Fetch booking history for a specific physical room within authorized branch scope."""
+    user = get_current_user()
+    limit_err = enforce_operations_read_rate_limit("room_bookings", user_id=user.id)
+    if limit_err is not None:
+        return limit_err
+
+    room = db.session.execute(
+        db.select(Room)
+        .options(selectinload(Room.category), selectinload(Room.branch))
+        .where(Room.id == room_id)
+    ).scalar_one_or_none()
+    if room is None:
+        return json_error("not_found", "Room was not found.", 404)
+
+    if not authorize_branch_access(room.branch_id, user):
+        return json_error("forbidden", "You do not have access to this branch.", 403)
+
+    page, limit, page_err = parse_pagination_params(default_limit=20, max_limit=100)
+    if page_err is not None:
+        return page_err
+
+    stmt = (
+        db.select(Booking)
+        .options(selectinload(Booking.customer))
+        .where(Booking.room_id == room.id)
+        .order_by(Booking.check_in_at.desc(), Booking.id.desc())
+    )
+    items, pagination = paginate_select(stmt, page, limit)
+    history_items = [
+        {
+            "id": b.id,
+            "booking_reference": b.booking_reference,
+            "booking_type": b.booking_type,
+            "booking_source": b.booking_source,
+            "status": b.status,
+            "check_in_at": format_utc_iso(b.check_in_at),
+            "check_out_at": format_utc_iso(b.check_out_at),
+            "actual_check_in_at": format_utc_iso(b.actual_check_in_at),
+            "actual_check_out_at": format_utc_iso(b.actual_check_out_at),
+            "guest_count": b.guest_count,
+            "total_amount": float(b.total_amount),
+            "guest_name": b.guest_name or (b.customer.full_name if b.customer else None),
+            "created_at": format_utc_iso(b.created_at),
+        }
+        for b in items
+    ]
+    return (
+        jsonify(
+            {
+                "room": serialize_room(room),
+                "bookings": history_items,
+                "pagination": pagination,
+            }
+        ),
+        200,
+    )
 
 
 @rooms_bp.route("/<int:room_id>", methods=["GET"])
@@ -857,6 +958,9 @@ def update_room(room_id: int):
             db.session.rollback()
             return conflict_err
 
+        previous_status = room.status
+        previous_is_active = bool(room.is_active)
+
         room.status = target_status
         room.is_active = target_is_active
 
@@ -866,6 +970,11 @@ def update_room(room_id: int):
         for field_name, field_value in inventory_fields.items():
             setattr(room, field_name, field_value)
 
+        notify_room_status_event(
+            room,
+            previous_status=previous_status,
+            previous_is_active=previous_is_active,
+        )
         db.session.commit()
     except ValueError:
         db.session.rollback()
@@ -944,10 +1053,17 @@ def update_room_status(room_id: int):
             db.session.rollback()
             return conflict_err
 
+        previous_status = room.status
+        previous_is_active = bool(room.is_active)
         room.status = status
         if notes_supplied:
             room.notes = parsed_notes
 
+        notify_room_status_event(
+            room,
+            previous_status=previous_status,
+            previous_is_active=previous_is_active,
+        )
         db.session.commit()
     except ValueError:
         db.session.rollback()

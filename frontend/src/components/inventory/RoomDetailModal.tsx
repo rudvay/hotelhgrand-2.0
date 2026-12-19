@@ -1,7 +1,9 @@
-import { Check, Clock, Edit3, Layers, MapPin, Snowflake, Users, Wind, X } from "lucide-react";
-import { useEffect } from "react";
-import type { StaffRoom } from "../../types/api";
+import { Calendar, Check, Clock, Edit3, Layers, MapPin, Snowflake, Users, Wind, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { fetchRoomBookingHistory } from "../../services/inventoryApi";
+import type { RoomBookingHistoryItem, StaffRoom } from "../../types/api";
 import { formatOptionalInr } from "../../utils/format";
+import { formatBookingDateTime } from "../../utils/operations";
 import { formatRuleSourceLabel } from "../../utils/roomForm";
 import { Button } from "../common/Button";
 
@@ -42,17 +44,44 @@ function statusLabel(status: StaffRoom["status"]): string {
 }
 
 export function RoomDetailModal({ room, onClose, onEdit }: RoomDetailModalProps) {
+  const [historyItems, setHistoryItems] = useState<RoomBookingHistoryItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+
   useEffect(() => {
     if (!room) {
+      setHistoryItems([]);
+      setHistoryLoading(false);
+      setHistoryError(null);
       return;
     }
+    const controller = new AbortController();
+    setHistoryLoading(true);
+    setHistoryError(null);
+    fetchRoomBookingHistory(room.id, 1, 10, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setHistoryItems(res.bookings);
+          setHistoryLoading(false);
+        }
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setHistoryError(err instanceof Error ? err.message : "Could not load room booking history.");
+          setHistoryLoading(false);
+        }
+      });
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         onClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    return () => {
+      controller.abort();
+      window.removeEventListener("keydown", handleKeyDown);
+    };
   }, [room, onClose]);
 
   if (!room) {
@@ -258,6 +287,36 @@ export function RoomDetailModal({ room, onClose, onEdit }: RoomDetailModalProps)
               <p style={{ fontSize: "0.9375rem" }}>{room.notes}</p>
             </div>
           ) : null}
+
+          <div className="field-group" style={{ marginTop: "var(--space-2)" }}>
+            <span className="field-label" style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+              <Calendar size={14} aria-hidden="true" />
+              Recent Room Booking History
+            </span>
+            {historyLoading ? (
+              <p className="field-hint">Loading room booking history...</p>
+            ) : historyError ? (
+              <p className="field-hint" style={{ color: "var(--color-danger)" }}>{historyError}</p>
+            ) : historyItems.length === 0 ? (
+              <p className="field-hint">No bookings have been recorded for Room {room.room_number} yet.</p>
+            ) : (
+              <div className="ops-dashboard-stack" style={{ gap: "8px", marginTop: "6px" }}>
+                {historyItems.map((bk) => (
+                  <div key={bk.id} className="booking-review-item" style={{ padding: "10px 12px" }}>
+                    <div className="ops-section-header" style={{ marginBottom: "4px" }}>
+                      <strong className="ops-cell-mono">{bk.booking_reference}</strong>
+                      <span className="badge badge-neutral">{bk.status.replace("_", " ")}</span>
+                    </div>
+                    <div className="ops-cell-secondary">
+                      {bk.guest_name ? `${bk.guest_name} · ` : ""}
+                      {formatBookingDateTime(bk.check_in_at)} → {formatBookingDateTime(bk.check_out_at)} ·{" "}
+                      {formatOptionalInr(bk.total_amount, "INR 0")}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
           <div className="modal-footer">
             <Button variant="ghost" onClick={onClose}>

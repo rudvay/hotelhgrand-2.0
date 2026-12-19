@@ -5,6 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from app.auth.decorators import authorize_branch_access, get_current_user, roles_required
 from app.extensions import db
 from app.models import Room, RoomCategory
+from app.models.base import format_utc_iso
 from app.routes.helpers import (
     get_json_body,
     json_error,
@@ -30,8 +31,8 @@ def serialize_room_category(category: RoomCategory) -> dict:
         "max_occupancy": category.max_occupancy,
         "min_booking_hours": category.min_booking_hours,
         "is_active": category.is_active,
-        "created_at": category.created_at.isoformat() if category.created_at else None,
-        "updated_at": category.updated_at.isoformat() if category.updated_at else None,
+        "created_at": format_utc_iso(category.created_at),
+        "updated_at": format_utc_iso(category.updated_at),
     }
 
 

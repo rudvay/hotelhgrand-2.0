@@ -1,5 +1,6 @@
 from decimal import Decimal, InvalidOperation
 
+import sqlalchemy as sa
 from sqlalchemy import CheckConstraint, UniqueConstraint, inspect as sa_inspect, text
 from sqlalchemy.orm import validates
 
@@ -83,13 +84,13 @@ class Payment(TimestampMixin, db.Model):
         db.Boolean,
         nullable=False,
         default=False,
-        server_default=text("0"),
+        server_default=sa.false(),
     )
     requires_investigation = db.Column(
         db.Boolean,
         nullable=False,
         default=False,
-        server_default=text("0"),
+        server_default=sa.false(),
         index=True,
     )
     investigation_status = db.Column(db.String(40), nullable=True)

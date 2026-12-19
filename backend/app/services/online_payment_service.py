@@ -25,6 +25,7 @@ from app.services.availability import (
     lock_booking_payments_for_update,
     to_money_decimal,
 )
+from app.services.notification_service import notify_payment_failed, notify_payment_succeeded
 from app.services.payment_gateway import (
     ONLINE_PAYMENT_METHODS,
     GatewayConfigurationError,
@@ -507,6 +508,7 @@ def _apply_verified_capture_locked(
     attempt.failure_code = None
     attempt.failure_reason_sanitized = None
     attempt.sync_active_slot()
+    notify_payment_succeeded(booking, payment)
     return payment, False
 
 
@@ -626,6 +628,11 @@ def _drain_unmatched_webhooks_for_attempt_locked(
                     or "Payment failed at gateway."
                 )[:300]
                 attempt.sync_active_slot()
+                notify_payment_failed(
+                    booking,
+                    attempt_reference=attempt.attempt_reference,
+                    reason=attempt.failure_code,
+                )
                 evt.processing_status = "processed"
                 evt.processed_at = utcnow()
                 applied_any = True
@@ -2236,6 +2243,11 @@ def process_razorpay_webhook(
                 or "Payment failed at gateway."
             )[:300]
             attempt.sync_active_slot()
+            notify_payment_failed(
+                booking,
+                attempt_reference=attempt.attempt_reference,
+                reason=attempt.failure_code,
+            )
             webhook_row.processing_status = "processed"
             webhook_row.processed_at = utcnow()
             db.session.commit()

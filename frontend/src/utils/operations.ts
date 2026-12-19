@@ -3074,6 +3074,22 @@ export function formatNotificationTypeLabel(type: string | null | undefined): st
   switch (type) {
     case "guest_booking_confirmed":
       return "Online Booking";
+    case "booking_created":
+      return "New Booking";
+    case "booking_cancelled":
+      return "Booking Cancelled";
+    case "booking_checked_in":
+      return "Guest Checked In";
+    case "booking_checked_out":
+      return "Guest Checked Out";
+    case "payment_succeeded":
+      return "Payment Succeeded";
+    case "payment_failed":
+      return "Payment Failed";
+    case "room_unavailable":
+      return "Room Unavailable";
+    case "maintenance_reported":
+      return "Maintenance Reported";
     case "late_payment_after_cancellation":
       return "Late Payment Review";
     case "partially_paid_no_show_review":

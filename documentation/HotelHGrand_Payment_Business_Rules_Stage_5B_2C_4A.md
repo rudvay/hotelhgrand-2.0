@@ -292,7 +292,7 @@ All upcoming payment implementation work must preserve the following verified in
    - Public guest booking reads, cancellations, and future payment actions rely on signed booking-scoped `X-Guest-Token` headers. Tokens must never be exposed in URLs, query strings, logs, or rendered UI.
    - Existing `POST /api/payments` requires JWT authentication (`@authenticated_required` for `owner`, `branch_manager`, or authenticated `customer`) and cannot be invoked by unauthenticated website guests; Stage 5B.2C.4B will introduce dedicated `X-Guest-Token`-scoped payment endpoints for public guest checkout while preserving staff JWT payment APIs.
 7. **Zero-Pricing Protection & Current Dev Inventory State:**
-   - Room/category rates in `backend/seed_dev_inventory.py` are currently seeded as unconfigured (`base_hourly_rate = None`, `base_full_day_rate = None`).
+   - Room/category rates in `backend/seed_dev_inventory.py` remain unconfigured (`base_hourly_rate = None`, `base_full_day_rate = None`, `hourly_rate = None`, `full_day_rate = None`), never inventing placeholder prices or altering authoritative `BranchPricingRule` entries (see [HotelHGrand_Dev_Inventory_Seeder_Safety.md](HotelHGrand_Dev_Inventory_Seeder_Safety.md)).
    - Both frontend (`frontend/src/utils/availability.ts`) and backend (`compute_duration_and_pricing` + `execute_locked_booking_creation`) reject `NULL`, non-finite, zero (`0`), or negative rates (`pricing_not_configured`).
    - No online booking or payment attempt may ever proceed with a `₹0`, `NULL`, or negative price.
 

@@ -35,7 +35,7 @@ def upgrade():
         ),
         sa.Column("title", sa.String(length=160), nullable=False),
         sa.Column("message", sa.String(length=500), nullable=False),
-        sa.Column("is_read", sa.Boolean(), server_default=sa.text("0"), nullable=False),
+        sa.Column("is_read", sa.Boolean(), server_default=sa.false(), nullable=False),
         sa.Column("read_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("read_by_user_id", sa.Integer(), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),

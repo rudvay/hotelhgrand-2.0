@@ -6,6 +6,7 @@ import {
 } from "../../utils/availability";
 import { formatInr } from "../../utils/format";
 import { buildCategoryDetailsUrl } from "../../utils/guestBooking";
+import { getCategoryRoomMedia } from "../../utils/hotelMedia";
 import { Button, ButtonLink } from "./Button";
 import { Card, CardBody } from "./Card";
 
@@ -59,9 +60,14 @@ export function CategoryCard({
   const canBookNow =
     hasConfiguredPrice &&
     (!availabilityChecked ? option.available_rooms_count > 0 : option.is_bookable);
+  const roomMedia = getCategoryRoomMedia(option.is_ac, branch);
 
   return (
     <Card interactive>
+      <div className="room-showcase-media">
+        <img src={roomMedia.src} alt={roomMedia.alt} loading="lazy" />
+      </div>
+
       <CardBody className="room-card-body">
         <div className="room-card-header">
           <div className="room-card-top">

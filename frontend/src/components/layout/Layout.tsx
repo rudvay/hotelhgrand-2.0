@@ -9,11 +9,13 @@ import {
   Settings,
   Sun,
   Users,
+  Wallet,
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { useTheme } from "../../context/ThemeContext";
+import { HOTEL_BRAND_ASSETS } from "../../utils/hotelMedia";
 import { Footer } from "./Footer";
 import { Navbar } from "./Navbar";
 
@@ -23,6 +25,10 @@ function SidebarIcon({ path }: { path: string }) {
       return <ClipboardList size={17} aria-hidden="true" />;
     case "/manage/rooms":
       return <BedDouble size={17} aria-hidden="true" />;
+    case "/manage/finance":
+      return <Wallet size={17} aria-hidden="true" />;
+    case "/manage/team":
+      return <Users size={17} aria-hidden="true" />;
     case "/manage/branches":
       return <Building2 size={17} aria-hidden="true" />;
     case "/manage/staff":
@@ -59,6 +65,8 @@ export function Layout({ children }: { children: ReactNode }) {
   const opsLinks = [
     { to: "/manage/operations", label: "Operations" },
     { to: "/manage/rooms", label: "Manage Rooms" },
+    { to: "/manage/finance", label: "Finance & P&L" },
+    { to: "/manage/team", label: "Staff & Payroll" },
   ];
   const adminLinks = isOwner
     ? [
@@ -81,11 +89,15 @@ export function Layout({ children }: { children: ReactNode }) {
     <div className="ops-shell">
       <aside className="ops-sidebar" aria-label="Dashboard navigation">
         <Link to="/manage/operations" className="ops-sidebar-brand">
-          <span className="brand-crest" aria-hidden="true">
-            HG
+          <span className="brand-crest">
+            <img
+              src={HOTEL_BRAND_ASSETS.logo}
+              alt="HotelHGrand logo"
+              className="brand-crest-img"
+            />
           </span>
           <span>
-            Hotel<span style={{ color: "var(--color-accent-on-dark)" }}>HGrand</span>
+            Hotel<span className="brand-wordmark-accent">HGrand</span>
           </span>
         </Link>
 

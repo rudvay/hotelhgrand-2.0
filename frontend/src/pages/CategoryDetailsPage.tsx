@@ -13,7 +13,6 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
-import suiteAmbienceImg from "../assets/suite-ambience.jpg";
 import { Button, ButtonLink } from "../components/common/Button";
 import { Card, CardBody } from "../components/common/Card";
 import { EmptyState, ErrorState, LoadingState } from "../components/common/StateFeedback";
@@ -50,6 +49,7 @@ import {
   parsePropertyDateTimeLocalToDate,
   subscribePropertyMinuteRollover,
 } from "../utils/propertyTime";
+import { getCategoryRoomMedia } from "../utils/hotelMedia";
 
 export interface CategoryAvailabilityCardProps {
   categoryId: number;
@@ -881,12 +881,12 @@ export function CategoryDetailsPage() {
 
                 <figure className="detail-media-frame" style={{ margin: 0 }}>
                   <img
-                    src={suiteAmbienceImg}
-                    alt={`Illustrative ${category.name} hospitality accommodation`}
+                    src={getCategoryRoomMedia(selectedOption.is_ac, branch).src}
+                    alt={getCategoryRoomMedia(selectedOption.is_ac, branch).alt}
                   />
                   <figcaption className="media-caption">
-                    Illustrative {category.name} visual preview &middot; Branch-specific{" "}
-                    {selectedOption.ac_label || "room"} gallery slot prepared
+                    {branch?.name ?? "HotelHGrand"} &middot;{" "}
+                    {selectedOption.ac_label || category.name} interior preview
                   </figcaption>
                 </figure>
 

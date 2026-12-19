@@ -11,6 +11,20 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def ensure_utc(dt: datetime) -> datetime:
+    """Normalize naive or timezone-aware datetimes to timezone-aware UTC."""
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def format_utc_iso(dt: datetime | None) -> str | None:
+    """Format a datetime as a UTC ISO-8601 string across dialects."""
+    if dt is None:
+        return None
+    return ensure_utc(dt).isoformat()
+
+
 class TimestampMixin:
     """Shared created_at and updated_at columns for database models."""
 

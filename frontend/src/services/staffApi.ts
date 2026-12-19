@@ -79,3 +79,14 @@ export async function updateBranchManagerStatus(
     { auth: true }
   );
 }
+
+export async function resetBranchManagerPassword(
+  managerId: number,
+  payload?: { temporary_password?: string; require_password_change?: boolean }
+): Promise<{ message: string; branch_manager: BranchManagerRecord; temporary_password?: string }> {
+  return apiPost<{
+    message: string;
+    branch_manager: BranchManagerRecord;
+    temporary_password?: string;
+  }>(`/auth/branch-managers/${managerId}/reset-password`, payload ?? {}, { auth: true });
+}

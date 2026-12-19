@@ -446,7 +446,7 @@ test("Razorpay Standard Checkout script loader and modal opener enforce official
   assert.equal(createdOptions!.order_id, "order_Rzp001");
   assert.equal(createdOptions!.amount, 120050);
   assert.equal(createdOptions!.currency, "INR");
-  assert.equal(createdOptions!.theme?.color, "#0F3D3E");
+  assert.equal(createdOptions!.theme?.color, "#6848C7");
   assert.equal(createdOptions!.prefill?.email, "ananya@example.com");
   assert.equal(verifiedFromCallback, false);
 

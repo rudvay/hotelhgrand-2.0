@@ -1,9 +1,10 @@
+import sqlalchemy as sa
 from sqlalchemy import CheckConstraint, UniqueConstraint, inspect as sa_inspect, text
 from sqlalchemy.orm import validates
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from app.extensions import db
-from app.models.base import TimestampMixin
+from app.models.base import TimestampMixin, format_utc_iso
 
 USER_ROLES = ("owner", "branch_manager", "customer")
 
@@ -45,7 +46,12 @@ class User(TimestampMixin, db.Model):
         nullable=True,
         index=True,
     )
-    is_active = db.Column(db.Boolean, nullable=False, default=True, server_default=text("1"))
+    is_active = db.Column(db.Boolean, nullable=False, default=True, server_default=sa.true())
+    must_change_password = db.Column(
+        db.Boolean, nullable=False, default=False, server_default=sa.false()
+    )
+    last_login_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    password_changed_at = db.Column(db.DateTime(timezone=True), nullable=True)
     token_version = db.Column(db.Integer, nullable=False, default=1, server_default=text("1"))
     pending_email = db.Column(db.String(255), nullable=True)
     pending_email_token_hash = db.Column(db.String(64), nullable=True)
@@ -138,7 +144,10 @@ class User(TimestampMixin, db.Model):
             "role": self.role,
             "branch_id": self.branch_id,
             "is_active": self.is_active,
-            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "must_change_password": bool(self.must_change_password),
+            "last_login_at": format_utc_iso(self.last_login_at),
+            "password_changed_at": format_utc_iso(self.password_changed_at),
+            "created_at": format_utc_iso(self.created_at),
         }
 
     def __repr__(self) -> str:

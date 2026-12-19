@@ -8,6 +8,15 @@ from app.models.branch_pricing_rule import (
     BranchPricingRule,
     PricingAuditLog,
 )
+from app.models.branch_staff import (
+    ATTENDANCE_STATUSES,
+    SALARY_PAYMENT_METHODS,
+    STAFF_EMPLOYMENT_STATUSES,
+    STAFF_JOB_ROLES,
+    BranchStaff,
+    StaffAttendance,
+    StaffSalaryPayment,
+)
 from app.models.customer_feedback import (
     MAX_FEEDBACK_COMMENT_LENGTH,
     MAX_FEEDBACK_RATING,
@@ -47,6 +56,7 @@ register_model_validators()
 
 __all__ = [
     "ACTIVE_PAYMENT_ATTEMPT_STATUSES",
+    "ATTENDANCE_STATUSES",
     "BOOKING_SOURCES",
     "BOOKING_STATUSES",
     "BOOKING_TYPES",
@@ -54,6 +64,7 @@ __all__ = [
     "BookingIdempotencyRecord",
     "Branch",
     "BranchPricingRule",
+    "BranchStaff",
     "CustomerFeedback",
     "DashboardNotification",
     "EXPENSE_CATEGORIES",
@@ -79,6 +90,11 @@ __all__ = [
     "ROOM_STATUSES",
     "Room",
     "RoomCategory",
+    "SALARY_PAYMENT_METHODS",
+    "STAFF_EMPLOYMENT_STATUSES",
+    "STAFF_JOB_ROLES",
+    "StaffAttendance",
+    "StaffSalaryPayment",
     "TimestampMixin",
     "TokenBlocklist",
     "USER_ROLES",

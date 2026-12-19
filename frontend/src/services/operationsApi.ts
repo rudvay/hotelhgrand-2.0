@@ -346,3 +346,18 @@ export async function markNotificationRead(
   );
   return data.notification;
 }
+
+export async function markAllNotificationsRead(
+  branchId?: number | null
+): Promise<{ message: string; marked_count: number; unread_count: number }> {
+  return apiPatch<{ message: string; marked_count: number; unread_count: number }>(
+    "/notifications/read-all",
+    {},
+    {
+      auth: true,
+      params: {
+        branch_id: branchId ?? undefined,
+      },
+    }
+  );
+}

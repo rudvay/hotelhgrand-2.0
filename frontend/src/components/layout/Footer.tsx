@@ -1,5 +1,6 @@
 import { Clock, ShieldCheck } from "lucide-react";
 import { Link } from "react-router-dom";
+import { HOTEL_BRAND_ASSETS } from "../../utils/hotelMedia";
 
 const PROPERTY_LINKS = [
   { id: 1, name: "Hastinapuram" },
@@ -15,15 +16,19 @@ export function Footer() {
         <div className="site-footer-grid">
           <div>
             <Link to="/" className="brand-mark" style={{ marginBottom: "10px" }}>
-              <span className="brand-crest" aria-hidden="true">
-                HG
+              <span className="brand-crest">
+                <img
+                  src={HOTEL_BRAND_ASSETS.logo}
+                  alt="HotelHGrand logo"
+                  className="brand-crest-img"
+                />
               </span>
               <span>
                 Hotel<span className="brand-wordmark-accent">HGrand</span>
               </span>
             </Link>
             <p style={{ fontSize: "0.875rem", maxWidth: "36ch", marginTop: "8px" }}>
-              Contemporary urban hospitality offering transparent hourly and full-day stays across
+              Modern hospitality offering flexible 1-hour to 24-hour AC and Non-AC stays across
               Hyderabad.
             </p>
             <div
@@ -34,7 +39,7 @@ export function Footer() {
                 marginTop: "14px",
               }}
             >
-              <span className="badge badge-gold">
+              <span className="badge badge-navy">
                 <Clock size={12} aria-hidden="true" />
                 24/7 Front Desk
               </span>
@@ -46,17 +51,19 @@ export function Footer() {
           </div>
 
           <div>
-            <div className="footer-col-title">Guest Navigation</div>
+            <div className="footer-col-title">Navigation</div>
             <nav className="footer-col-list" aria-label="Footer">
               <Link to="/">Home</Link>
-              <Link to="/branches">Branches</Link>
-              <Link to="/categories">Room Categories</Link>
-              <Link to="/categories?ac=non_ac">Non-AC Weekday Offers</Link>
+              <Link to="/#about">About</Link>
+              <Link to="/categories">Rooms</Link>
+              <Link to="/#facilities">Facilities</Link>
+              <Link to="/#gallery">Gallery</Link>
+              <Link to="/#contact">Contact</Link>
             </nav>
           </div>
 
           <div>
-            <div className="footer-col-title">Our Properties</div>
+            <div className="footer-col-title">Book by Property</div>
             <div className="footer-col-list">
               {PROPERTY_LINKS.map((branch) => (
                 <Link key={branch.id} to={`/categories?branch_id=${branch.id}`}>
@@ -73,9 +80,9 @@ export function Footer() {
               style={{ listStyle: "none", padding: 0, margin: 0 }}
             >
               <li>Flexible Stays: 1h, 2h, 4h, 6h, 12h &amp; 24h</li>
-              <li>2 Guests Included (Up to 4 Max)</li>
-              <li>AC &amp; Non-AC Categories</li>
-              <li>Instant Branch Call &amp; WhatsApp</li>
+              <li>2 Guests Included (+₹300/Extra, Max 4)</li>
+              <li>Monday ₹99 (1h) &amp; Thursday ₹299 (2h) Non-AC</li>
+              <li>Direct Branch Phone, WhatsApp &amp; Maps</li>
             </ul>
           </div>
         </div>

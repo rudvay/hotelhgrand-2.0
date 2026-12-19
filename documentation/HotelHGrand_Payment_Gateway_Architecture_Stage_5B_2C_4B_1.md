@@ -394,7 +394,7 @@ Do **not** begin coding Stage 5B.2C.4B until at least **NOT DECIDED #1** and **#
 ### 13.1 Cross-Cutting Technical Risks
 1. **In-Memory Fallback vs. Hosted Redirects:** If a guest's browser blocks `sessionStorage` and a hosted-redirect gateway leaves the SPA page, `inMemoryGuestTokens` (`guestTokenStorage.ts`) will not survive the cross-origin return navigation—making embedded checkout or clear session-cookie/storage UX guidance important during provider selection.
 2. **Multi-Worker Rate Limiting:** `InMemorySlidingWindowLimiter` (`backend/app/services/rate_limiter.py`) is per-process; multi-worker production deployments must note per-worker variance or upgrade to a shared store (e.g., Redis) before high-concurrency load.
-3. **Dev Database Pricing Guardrails:** `backend/seed_dev_inventory.py` keeps room rates `NULL`. Both `compute_duration_and_pricing` and guest checkout order initiation must continue blocking zero/null/negative pricing so live test checkouts can only run against explicitly priced test fixtures.
+3. **Dev Database Pricing Guardrails:** `backend/seed_dev_inventory.py` keeps room and fallback category rates `NULL` (rejecting any manifest price fields so authoritative `BranchPricingRule` pricing is never overwritten). Both `compute_duration_and_pricing` and guest checkout order initiation must continue blocking zero/null/negative pricing so live test checkouts can only run against explicitly priced test fixtures.
 4. **No Dependency Drift Until Decision #1:** Keep `backend/requirements.txt` and `frontend/package.json` free of provider SDKs until the gateway provider (**NOT DECIDED #1**) is formally chosen.
 
 ### 13.2 Architecture Sign-Off Acceptance Criteria for Entering Stage 5B.2C.4B

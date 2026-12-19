@@ -68,6 +68,9 @@ export interface AuthUser {
   role: UserRole;
   branch_id: number | null;
   is_active: boolean;
+  must_change_password?: boolean;
+  last_login_at?: string | null;
+  password_changed_at?: string | null;
   created_at: string | null;
   branch?: AuthBranchSummary | null;
 }
@@ -927,6 +930,8 @@ export interface RoomInventorySummaryItem {
   active_non_ac_rooms: number;
   available_ac_rooms: number;
   available_non_ac_rooms: number;
+  reserved_ac_rooms?: number;
+  reserved_non_ac_rooms?: number;
   occupied_ac_rooms: number;
   occupied_non_ac_rooms: number;
   cleaning_ac_rooms: number;
@@ -944,6 +949,30 @@ export interface RoomInventorySummaryTotals {
   active_non_ac_rooms: number;
   available_ac_rooms: number;
   available_non_ac_rooms: number;
+  reserved_ac_rooms?: number;
+  reserved_non_ac_rooms?: number;
+}
+
+export interface RoomBookingHistoryItem {
+  id: number;
+  booking_reference: string;
+  booking_type: BookingType;
+  booking_source: BookingSource;
+  status: BookingStatus;
+  check_in_at: string | null;
+  check_out_at: string | null;
+  actual_check_in_at: string | null;
+  actual_check_out_at: string | null;
+  guest_count: number;
+  total_amount: number;
+  guest_name: string | null;
+  created_at: string | null;
+}
+
+export interface RoomBookingHistoryResponse {
+  room: StaffRoom;
+  bookings: RoomBookingHistoryItem[];
+  pagination: PaginationMeta;
 }
 
 export interface RoomInventorySummaryResponse {
@@ -1033,13 +1062,22 @@ export interface PricingAuditLogsResponse {
 
 export type DashboardNotificationType =
   | "guest_booking_confirmed"
+  | "booking_created"
+  | "booking_cancelled"
+  | "booking_checked_in"
+  | "booking_checked_out"
+  | "payment_succeeded"
+  | "payment_failed"
+  | "room_unavailable"
+  | "maintenance_reported"
   | "late_payment_after_cancellation"
   | "partially_paid_no_show_review";
 
 export interface DashboardNotificationRecord {
   id: number;
   branch_id: number;
-  booking_id: number;
+  booking_id: number | null;
+  room_id?: number | null;
   payment_id: number | null;
   event_key: string;
   notification_type: DashboardNotificationType | string;
@@ -1055,6 +1093,13 @@ export interface DashboardNotificationRecord {
     name: string;
     code: string;
     city: string;
+  };
+  room?: {
+    id: number;
+    room_number: string;
+    floor: number | null;
+    status: string;
+    is_active: boolean;
   };
   booking?: {
     id: number;
@@ -1286,4 +1331,183 @@ export interface UpdateBranchStatusPayload {
 export interface BranchMutationResponse {
   message: string;
   branch: AdminBranchRecord;
+}
+
+export interface FinancePeriodBucket {
+  gross_revenue: number;
+  refunded_amount: number;
+  net_revenue: number;
+  expenses: number;
+  net_profit_loss: number;
+  payment_count: number;
+}
+
+export interface FinancePendingPaymentItem {
+  booking_id: number;
+  booking_reference: string;
+  branch_id: number;
+  room_number: string | null;
+  status: string;
+  booking_source: string;
+  total_amount: number;
+  paid_amount: number;
+  outstanding_balance: number;
+  check_in_at: string | null;
+}
+
+export interface FinanceSummaryResponse {
+  currency: string;
+  scope: {
+    role: UserRole;
+    branch_id: number | null;
+    property_date: string;
+    date_from: string | null;
+    date_to: string | null;
+  };
+  periods: {
+    daily: FinancePeriodBucket;
+    weekly: FinancePeriodBucket;
+    monthly: FinancePeriodBucket;
+  };
+  collections: {
+    online: number;
+    cash: number;
+    upi: number;
+    card: number;
+    other: number;
+    late_review_count: number;
+    late_review_amount: number;
+  };
+  pending_payments: {
+    count: number;
+    total_amount: number;
+    items: FinancePendingPaymentItem[];
+  };
+  summary: {
+    gross_revenue: number;
+    refunded_amount: number;
+    net_revenue: number;
+    branch_expenses: number;
+    company_wide_expenses: number;
+    total_expenses: number;
+    net_profit_loss: number;
+    profit_margin_percent: number | null;
+  };
+  expense_by_category: ExpenseCategoryBreakdown[];
+  branch_comparison: ProfitLossBranchRow[];
+}
+
+export interface FinanceExpenseRecord {
+  id: number;
+  expense_name: string;
+  category: string;
+  expense_type: ExpenseType;
+  branch_id: number | null;
+  branch: AuthBranchSummary | null;
+  amount: number;
+  currency: string;
+  expense_date: string;
+  description: string | null;
+  vendor_name: string | null;
+  payment_method: string | null;
+  notes: string | null;
+  client_request_id: string | null;
+  created_by: number;
+  creator: ExpenseCreatorSummary | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface StaffPermissions {
+  can_manage_front_desk: boolean;
+  can_manage_housekeeping: boolean;
+  can_manage_maintenance: boolean;
+  can_handle_cash: boolean;
+}
+
+export interface TeamEmployee {
+  id: number;
+  branch_id: number;
+  branch: AuthBranchSummary | null;
+  full_name: string;
+  phone: string;
+  email: string | null;
+  address: string | null;
+  emergency_contact_name: string | null;
+  emergency_contact_phone: string | null;
+  job_role: string;
+  joining_date: string;
+  monthly_salary: number;
+  currency: string;
+  employment_status: "active" | "inactive";
+  is_active: boolean;
+  permissions: StaffPermissions;
+  notes: string | null;
+  paid_in_period: number;
+  salary_outstanding: number;
+  attendance_today: "present" | "absent" | "half_day" | "leave" | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface TeamAttendanceRecord {
+  id: number;
+  branch_id: number;
+  staff_id: number;
+  staff_name: string | null;
+  job_role: string | null;
+  attendance_date: string;
+  status: "present" | "absent" | "half_day" | "leave";
+  check_in_note: string | null;
+  notes: string | null;
+  recorded_by: number;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface TeamSalaryPaymentRecord {
+  id: number;
+  branch_id: number;
+  branch_name: string | null;
+  staff_id: number;
+  staff_name: string | null;
+  job_role: string | null;
+  pay_period: string;
+  amount: number;
+  currency: string;
+  payment_date: string;
+  payment_method: string;
+  payment_reference: string | null;
+  notes: string | null;
+  client_request_id: string | null;
+  recorded_by: number;
+  created_at: string | null;
+}
+
+export interface TeamSummaryResponse {
+  pay_period: string;
+  attendance_date: string;
+  currency: string;
+  summary: {
+    active_staff_count: number;
+    inactive_staff_count: number;
+    monthly_salary_commitment: number;
+    salary_paid: number;
+    salary_outstanding: number;
+    attendance_today: {
+      present: number;
+      absent: number;
+      half_day: number;
+      leave: number;
+    };
+  };
+  by_branch: Array<{
+    branch_id: number;
+    branch_code: string;
+    branch_name: string;
+    active_staff_count: number;
+    monthly_commitment: number;
+    salary_paid: number;
+    salary_outstanding: number;
+  }>;
 }

@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import selectinload
 
 import app.services.availability as avail_svc
+from app.services.notification_service import notify_booking_cancelled, notify_booking_created
 from app.auth.decorators import _error_response as json_error
 from app.auth.guest_tokens import (
     compute_guest_booking_token_expiry,
@@ -679,15 +680,28 @@ def build_confirmed_booking_notification(
 
 def _is_user_uniqueness_integrity_error(exc: IntegrityError) -> bool:
     """Identify IntegrityError originating from users email/phone/phone_e164 unique constraints."""
-    text_parts = [str(exc).lower()]
     orig = getattr(exc, "orig", None)
+    pgcode = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    diag = getattr(orig, "diag", None)
+    constraint_name = (getattr(diag, "constraint_name", None) or "").strip().lower()
+    user_constraints = frozenset(
+        {"uq_users_phone_e164", "uq_users_phone", "ix_users_email", "uq_users_email_lower"}
+    )
+
+    if pgcode == "23505" and constraint_name:
+        return constraint_name in user_constraints
+
+    text_parts = [str(exc).lower()]
     if orig is not None:
         text_parts.append(str(orig).lower())
+    if constraint_name:
+        text_parts.append(constraint_name)
     combined = " ".join(text_parts)
     markers = (
         "uq_users_phone_e164",
         "uq_users_phone",
         "ix_users_email",
+        "uq_users_email_lower",
         "users.phone_e164",
         "users.phone",
         "users.email",
@@ -759,15 +773,18 @@ def _persist_locked_booking_attempt(
         db.session.add(booking)
         db.session.flush()
 
-        if create_notification and booking.status == "confirmed":
-            existing_notif = db.session.execute(
-                db.select(DashboardNotification.id).where(
-                    DashboardNotification.booking_id == booking.id
-                )
-            ).scalar_one_or_none()
-            if existing_notif is None:
-                notification = build_confirmed_booking_notification(booking, room)
-                db.session.add(notification)
+        if create_notification:
+            if booking.booking_source == "online" and booking.status == "confirmed":
+                existing_notif = db.session.execute(
+                    db.select(DashboardNotification.id).where(
+                        DashboardNotification.booking_id == booking.id
+                    )
+                ).scalar_one_or_none()
+                if existing_notif is None:
+                    notification = build_confirmed_booking_notification(booking, room)
+                    db.session.add(notification)
+            else:
+                notify_booking_created(booking, room)
 
         if idempotency_key is not None and request_hash is not None:
             original_token_expires_at = compute_guest_booking_token_expiry(booking)
@@ -1238,6 +1255,7 @@ def execute_locked_booking_cancellation(
 
         booking.status = "cancelled"
         booking.cancellation_reason = cancellation_reason
+        notify_booking_cancelled(booking)
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
@@ -1359,6 +1377,7 @@ def cancel_expired_unpaid_bookings(
                 f"Automatically cancelled: unpaid booking exceeded {resolved_grace}-minute "
                 "check-in grace period."
             )
+            notify_booking_cancelled(booking)
             db.session.commit()
             cancelled_booking_ids.append(booking.id)
             cancelled_references.append(booking.booking_reference)

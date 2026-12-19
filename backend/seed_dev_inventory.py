@@ -1,426 +1,628 @@
+"""Strictly development-only inventory verification and variable room seeder.
+
+Safety invariants enforced by this script:
+1. Standalone CLI tool only; never imported or invoked during application startup.
+2. Refuses to run outside local/development environments or against non-local DB hosts.
+3. Enforces the four approved HotelHGrand branches only:
+   Hastinapuram (HGR-HYD-01), Panjagutta (HGR-HYD-02),
+   Hayathnagar (HGR-HYD-03), and LB Nagar (HGR-HYD-04).
+4. Never repurposes, renames, or mutates legacy/ambiguous branches or historical
+   branch IDs/bookings; fails closed with dependency counts so an approved audit
+   and ID mapping must happen first.
+5. Never invents branch addresses, phone numbers, emails, room counts, or prices,
+   and never creates hardcoded 40-room (101-140) inventories.
+6. Preserves all existing branches, room inventory, historical bookings, and
+   authoritative pricing rules/rates untouched.
+"""
+
+from __future__ import annotations
+
 import argparse
+import json
 import os
-import sys
 from pathlib import Path
+import sys
+from typing import Any
 
-from sqlalchemy import func
 from sqlalchemy.engine.url import make_url
-
-BACKEND_DIR = Path(__file__).resolve().parent
-if str(BACKEND_DIR) not in sys.path:
-    sys.path.insert(0, str(BACKEND_DIR))
 
 from app import create_app
 from app.extensions import db
-from app.models import Booking, Branch, Payment, Room, RoomCategory, User
+from app.models import (
+    ROOM_STATUSES,
+    Booking,
+    Branch,
+    BranchPricingRule,
+    CustomerFeedback,
+    DashboardNotification,
+    Expense,
+    Payment,
+    PricingAuditLog,
+    Room,
+    RoomCategory,
+    User,
+)
 
 ALLOWED_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 ALLOWED_DEV_ENVS = frozenset({"development", "dev", "local", "testing"})
 DISALLOWED_ENV_VALUES = frozenset({"production", "prod", "staging"})
 STANDARD_CATEGORY_NAME = "Standard"
-ROOM_NUMBER_START = 101
-ROOM_NUMBER_END = 140
-AC_CUTOFF_ROOM_NUMBER = 120
 
-DEV_HYDERABAD_BRANCHES = (
+# Only the four approved HotelHGrand branches and their canonical identity fields.
+# Contact details (phone, address, email) and variable room counts are intentionally
+# omitted so they are never fabricated.
+APPROVED_BRANCH_IDENTITIES: tuple[dict[str, str], ...] = (
     {
-        "name": "HotelHGrand Vanasthalipuram",
         "code": "HGR-HYD-01",
-        "address": "Temporary Dev Property, Vanasthalipuram",
+        "name": "Hastinapuram",
         "city": "Hyderabad",
         "state": "Telangana",
         "country": "India",
-        "postal_code": "500070",
-        "phone": "+91-40-40001001",
-        "email": "vanasthalipuram@hotelhgrand.in",
-        "is_active": True,
-        "legacy_codes": ("HGR-HYD-01",),
-        "legacy_names": ("HotelHGrand Hyderabad",),
     },
     {
-        "name": "HotelHGrand LB Nagar",
         "code": "HGR-HYD-02",
-        "address": "Temporary Dev Property, LB Nagar",
+        "name": "Panjagutta",
         "city": "Hyderabad",
         "state": "Telangana",
         "country": "India",
-        "postal_code": "500074",
-        "phone": "+91-40-40001002",
-        "email": "lbnagar@hotelhgrand.in",
-        "is_active": True,
-        "legacy_codes": ("HGR-BLR-01",),
-        "legacy_names": ("HotelHGrand Bengaluru",),
     },
     {
-        "name": "HotelHGrand Dilsukhnagar",
         "code": "HGR-HYD-03",
-        "address": "Temporary Dev Property, Dilsukhnagar",
+        "name": "Hayathnagar",
         "city": "Hyderabad",
         "state": "Telangana",
         "country": "India",
-        "postal_code": "500060",
-        "phone": "+91-40-40001003",
-        "email": "dilsukhnagar@hotelhgrand.in",
-        "is_active": True,
-        "legacy_codes": ("HGR-CHN-01",),
-        "legacy_names": ("HotelHGrand Chennai",),
     },
     {
-        "name": "HotelHGrand Kothapet",
         "code": "HGR-HYD-04",
-        "address": "Temporary Dev Property, Kothapet",
+        "name": "LB Nagar",
         "city": "Hyderabad",
         "state": "Telangana",
         "country": "India",
-        "postal_code": "500035",
-        "phone": "+91-40-40001004",
-        "email": "kothapet@hotelhgrand.in",
-        "is_active": True,
-        "legacy_codes": ("HGR-VJA-01",),
-        "legacy_names": ("HotelHGrand Vijayawada",),
     },
+)
+
+APPROVED_BY_CODE = {item["code"].upper(): item for item in APPROVED_BRANCH_IDENTITIES}
+APPROVED_BY_NAME = {item["name"].lower(): item for item in APPROVED_BRANCH_IDENTITIES}
+
+FORBIDDEN_PRICING_KEYS = frozenset(
+    {
+        "hourly_rate",
+        "full_day_rate",
+        "base_hourly_rate",
+        "base_full_day_rate",
+        "price",
+        "prices",
+        "rate",
+        "rates",
+        "pricing",
+        "pricing_rules",
+    }
+)
+ALLOWED_BRANCH_MANIFEST_KEYS = frozenset(
+    {"phone", "address", "email", "postal_code", "whatsapp", "google_maps_url", "is_active"}
+)
+ALLOWED_ROOM_MANIFEST_KEYS = frozenset(
+    {"room_number", "is_ac", "floor", "category_name", "status", "is_active", "amenities", "notes"}
 )
 
 
 class DevInventorySeedError(RuntimeError):
-    """Raised when environment, database host, conflict, or dependency guards fail."""
+    """Raised when environment, branch identity, dependency, or manifest checks fail."""
 
 
-def validate_dev_environment(app) -> None:
-    """Refuse execution outside local development/testing environments and local DB hosts."""
-    for env_key in ("APP_ENV", "FLASK_ENV", "ENV"):
-        raw_val = os.environ.get(env_key)
-        if raw_val is not None and raw_val.strip():
-            normalized = raw_val.strip().lower()
-            if normalized in DISALLOWED_ENV_VALUES or normalized not in ALLOWED_DEV_ENVS:
-                raise DevInventorySeedError(
-                    f"Refusing to run dev inventory seed when {env_key}={raw_val!r}."
-                )
+def _normalize_text(value: str | None) -> str:
+    return (value or "").strip()
 
-    app_env = app.config.get("ENV")
-    if isinstance(app_env, str) and app_env.strip():
-        normalized_cfg_env = app_env.strip().lower()
-        if (
-            normalized_cfg_env in DISALLOWED_ENV_VALUES
-            or normalized_cfg_env not in ALLOWED_DEV_ENVS
-        ):
+
+def validate_dev_environment(app) -> dict[str, str]:
+    """Ensure execution happens strictly against an explicit local/dev/test target."""
+    env_candidates = {
+        "APP_ENV": _normalize_text(os.getenv("APP_ENV")).lower(),
+        "FLASK_ENV": _normalize_text(os.getenv("FLASK_ENV")).lower(),
+        "ENV": _normalize_text(os.getenv("ENV")).lower(),
+        "app.config['ENV']": _normalize_text(str(app.config.get("ENV") or "")).lower(),
+    }
+
+    for source_name, value in env_candidates.items():
+        if value in DISALLOWED_ENV_VALUES:
             raise DevInventorySeedError(
-                f"Refusing to run dev inventory seed with Flask config ENV={app_env!r}."
+                f"Refusing to run in disallowed environment ({source_name}={value!r})."
+            )
+        if value and value not in ALLOWED_DEV_ENVS:
+            raise DevInventorySeedError(
+                f"Refusing to run with unrecognized environment ({source_name}={value!r}). "
+                f"Allowed values: {sorted(ALLOWED_DEV_ENVS)}."
             )
 
-    db_uri = app.config.get("SQLALCHEMY_DATABASE_URI")
-    if not db_uri:
+    has_allowed_env = any(value in ALLOWED_DEV_ENVS for value in env_candidates.values())
+    if not has_allowed_env and not bool(app.config.get("TESTING")) and not bool(app.debug):
+        raise DevInventorySeedError(
+            "Refusing to run without an explicit development/local/testing environment setting."
+        )
+
+    uri = _normalize_text(str(app.config.get("SQLALCHEMY_DATABASE_URI") or ""))
+    if not uri:
         raise DevInventorySeedError("SQLALCHEMY_DATABASE_URI is not configured.")
 
-    parsed = make_url(db_uri)
-    backend_name = (parsed.get_backend_name() or "").lower()
-    if backend_name != "sqlite":
-        host = (parsed.host or "").strip().lower()
-        if host not in ALLOWED_LOCAL_HOSTS:
-            raise DevInventorySeedError(
-                f"Refusing to run dev inventory seed against non-local database host {parsed.host!r}."
-            )
-
-    db_name = (parsed.database or "").lower()
-    if "prod" in db_name:
+    parsed = make_url(uri)
+    backend_name = parsed.get_backend_name()
+    db_name = _normalize_text(parsed.database)
+    if "prod" in db_name.lower():
         raise DevInventorySeedError(
-            f"Refusing to run dev inventory seed against database {parsed.database!r}."
+            "Refusing to run against a database whose name references 'prod'."
         )
+
+    if backend_name == "sqlite":
+        return {"backend": backend_name, "host": "local-sqlite", "database": db_name or ":memory:"}
+
+    host = _normalize_text(parsed.host).strip("[]").lower()
+    if host not in ALLOWED_LOCAL_HOSTS:
+        raise DevInventorySeedError(
+            f"Refusing to run against non-local database host {host!r}. "
+            f"Allowed hosts: {sorted(ALLOWED_LOCAL_HOSTS)}."
+        )
+
+    return {"backend": backend_name, "host": host, "database": db_name or "(default)"}
 
 
 def _count_branch_dependencies(branch_id: int) -> dict[str, int]:
-    """Count all dependent rows referencing a branch across FK-restricted child tables."""
-    return {
-        "users": int(
-            db.session.execute(
-                db.select(func.count(User.id)).where(User.branch_id == branch_id)
-            ).scalar_one()
+    """Count all FK-protected operational/historical records attached to a branch."""
+    counts = {
+        "users": int(User.query.filter_by(branch_id=branch_id).count()),
+        "room_categories": int(RoomCategory.query.filter_by(branch_id=branch_id).count()),
+        "rooms": int(Room.query.filter_by(branch_id=branch_id).count()),
+        "bookings": int(Booking.query.filter_by(branch_id=branch_id).count()),
+        "payments": int(Payment.query.filter_by(branch_id=branch_id).count()),
+        "branch_pricing_rules": int(
+            BranchPricingRule.query.filter_by(branch_id=branch_id).count()
         ),
-        "room_categories": int(
-            db.session.execute(
-                db.select(func.count(RoomCategory.id)).where(RoomCategory.branch_id == branch_id)
-            ).scalar_one()
-        ),
-        "rooms": int(
-            db.session.execute(
-                db.select(func.count(Room.id)).where(Room.branch_id == branch_id)
-            ).scalar_one()
-        ),
-        "bookings": int(
-            db.session.execute(
-                db.select(func.count(Booking.id)).where(Booking.branch_id == branch_id)
-            ).scalar_one()
-        ),
-        "payments": int(
-            db.session.execute(
-                db.select(func.count(Payment.id)).where(Payment.branch_id == branch_id)
-            ).scalar_one()
+        "pricing_audit_logs": int(PricingAuditLog.query.filter_by(branch_id=branch_id).count()),
+        "expenses": int(Expense.query.filter_by(branch_id=branch_id).count()),
+        "customer_feedbacks": int(CustomerFeedback.query.filter_by(branch_id=branch_id).count()),
+        "dashboard_notifications": int(
+            DashboardNotification.query.filter_by(branch_id=branch_id).count()
         ),
     }
+    return counts
 
 
-def _assert_no_branch_dependencies(branch: Branch, action_desc: str) -> None:
-    deps = _count_branch_dependencies(branch.id)
-    non_zero = {k: v for k, v in deps.items() if v > 0}
-    if non_zero:
-        detail = ", ".join(f"{k}={v}" for k, v in non_zero.items())
+def _validate_manifest(manifest: dict[str, Any] | None) -> tuple[dict[str, dict], dict[str, list[dict]]]:
+    """Validate optional verified branch metadata and variable room inventory manifest."""
+    if manifest is None:
+        return {}, {}
+    if not isinstance(manifest, dict):
+        raise DevInventorySeedError("Inventory manifest must be a JSON object.")
+
+    allowed_top_keys = frozenset({"branches", "rooms"})
+    unknown_top = set(manifest.keys()) - allowed_top_keys
+    if unknown_top:
         raise DevInventorySeedError(
-            f"Aborting {action_desc} for branch id={branch.id} ({branch.code} / {branch.name!r}) "
-            f"because dependent records exist: {detail}."
+            f"Unsupported top-level keys in inventory manifest: {sorted(unknown_top)}."
         )
 
-
-def _resolve_or_prepare_branch(spec: dict) -> tuple[Branch, str]:
-    """Resolve an existing Hyderabad branch, safely repurpose a clean legacy row, or create one."""
-    target_code = spec["code"].strip().upper()
-    target_name = spec["name"].strip()
-
-    by_code = db.session.execute(
-        db.select(Branch).where(Branch.code == target_code)
-    ).scalar_one_or_none()
-    by_name = db.session.execute(
-        db.select(Branch).where(func.lower(Branch.name) == target_name.lower())
-    ).scalar_one_or_none()
-
-    if by_code is not None and by_name is not None and by_code.id != by_name.id:
-        raise DevInventorySeedError(
-            f"Branch conflict for {target_code}: code matches id={by_code.id} "
-            f"while name {target_name!r} matches id={by_name.id}."
-        )
-
-    if by_code is not None:
-        existing_name_norm = (by_code.name or "").strip().lower()
-        target_name_norm = target_name.lower()
-        legacy_names_norm = {n.strip().lower() for n in spec["legacy_names"]}
-
-        if existing_name_norm == target_name_norm:
-            if (by_code.city or "").strip().lower() != spec["city"].lower():
+    branch_meta: dict[str, dict[str, Any]] = {}
+    raw_branches = manifest.get("branches")
+    if raw_branches is not None:
+        if not isinstance(raw_branches, dict):
+            raise DevInventorySeedError("Manifest 'branches' must be a mapping keyed by branch code.")
+        for raw_code, entry in raw_branches.items():
+            code = _normalize_text(str(raw_code)).upper()
+            if code not in APPROVED_BY_CODE:
                 raise DevInventorySeedError(
-                    f"Branch code conflict on {target_code}: existing branch id={by_code.id} "
-                    f"({by_code.name!r}) is in city {by_code.city!r}, expected {spec['city']!r}."
+                    f"Manifest branch code {raw_code!r} is not one of the four approved "
+                    f"HotelHGrand branches ({sorted(APPROVED_BY_CODE)})."
                 )
-            return by_code, "existing"
+            if not isinstance(entry, dict):
+                raise DevInventorySeedError(f"Manifest entry for branch {code} must be an object.")
+            forbidden = set(entry.keys()) & FORBIDDEN_PRICING_KEYS
+            if forbidden:
+                raise DevInventorySeedError(
+                    f"Manifest branch {code} cannot specify pricing fields {sorted(forbidden)}; "
+                    "authoritative pricing rules must not be overwritten."
+                )
+            unknown_keys = set(entry.keys()) - ALLOWED_BRANCH_MANIFEST_KEYS
+            if unknown_keys:
+                raise DevInventorySeedError(
+                    f"Unsupported fields for manifest branch {code}: {sorted(unknown_keys)}."
+                )
+            phone = _normalize_text(str(entry.get("phone") or ""))
+            if not phone:
+                raise DevInventorySeedError(
+                    f"Manifest branch {code} requires a verified non-empty 'phone' value."
+                )
+            cleaned_entry = dict(entry)
+            cleaned_entry["phone"] = phone
+            branch_meta[code] = cleaned_entry
 
-        if existing_name_norm in legacy_names_norm:
-            _assert_no_branch_dependencies(by_code, f"relabeling to {target_name!r}")
-            _apply_branch_spec(by_code, spec)
-            db.session.flush()
-            return by_code, "updated"
+    room_lists: dict[str, list[dict[str, Any]]] = {}
+    raw_rooms = manifest.get("rooms")
+    if raw_rooms is not None:
+        if not isinstance(raw_rooms, dict):
+            raise DevInventorySeedError("Manifest 'rooms' must be a mapping keyed by branch code.")
+        for raw_code, items in raw_rooms.items():
+            code = _normalize_text(str(raw_code)).upper()
+            if code not in APPROVED_BY_CODE:
+                raise DevInventorySeedError(
+                    f"Manifest room list references unapproved branch code {raw_code!r}."
+                )
+            if not isinstance(items, list):
+                raise DevInventorySeedError(
+                    f"Manifest rooms for branch {code} must be a list of room definitions."
+                )
+            seen_numbers: set[str] = set()
+            normalized_items: list[dict[str, Any]] = []
+            for idx, item in enumerate(items):
+                if not isinstance(item, dict):
+                    raise DevInventorySeedError(
+                        f"Manifest room #{idx + 1} for branch {code} must be an object."
+                    )
+                forbidden = set(item.keys()) & FORBIDDEN_PRICING_KEYS
+                if forbidden:
+                    raise DevInventorySeedError(
+                        f"Manifest room #{idx + 1} for branch {code} cannot set pricing fields "
+                        f"{sorted(forbidden)}; room/category prices must remain unseeded or "
+                        "controlled by authoritative BranchPricingRule records."
+                    )
+                unknown_keys = set(item.keys()) - ALLOWED_ROOM_MANIFEST_KEYS
+                if unknown_keys:
+                    raise DevInventorySeedError(
+                        f"Unsupported fields on manifest room #{idx + 1} for branch {code}: "
+                        f"{sorted(unknown_keys)}."
+                    )
+                room_number = _normalize_text(str(item.get("room_number") or ""))
+                if not room_number or len(room_number) > 20:
+                    raise DevInventorySeedError(
+                        f"Manifest room #{idx + 1} for branch {code} requires a valid "
+                        "1-20 char 'room_number'."
+                    )
+                lowered_number = room_number.lower()
+                if lowered_number in seen_numbers:
+                    raise DevInventorySeedError(
+                        f"Duplicate room_number {room_number!r} in manifest for branch {code}."
+                    )
+                seen_numbers.add(lowered_number)
 
-        raise DevInventorySeedError(
-            f"Branch code conflict on {target_code}: existing branch id={by_code.id} "
-            f"has name {by_code.name!r} (city {by_code.city!r}), expected {target_name!r}. "
-            "Resolve the conflicting branch record before running dev inventory seed."
-        )
+                if not isinstance(item.get("is_ac"), bool):
+                    raise DevInventorySeedError(
+                        f"Manifest room {room_number!r} for branch {code} must set explicit "
+                        "boolean 'is_ac' (true or false)."
+                    )
+                status = _normalize_text(str(item.get("status") or "available")).lower()
+                if status not in ROOM_STATUSES:
+                    raise DevInventorySeedError(
+                        f"Invalid status {status!r} on manifest room {room_number!r} for branch {code}."
+                    )
 
-    if by_name is not None:
-        raise DevInventorySeedError(
-            f"Branch name conflict: {target_name!r} already exists on id={by_name.id} "
-            f"with unexpected code {by_name.code!r} (expected {target_code})."
-        )
+                floor = item.get("floor")
+                if floor is not None and (isinstance(floor, bool) or not isinstance(floor, int)):
+                    raise DevInventorySeedError(
+                        f"Manifest room {room_number!r} for branch {code} must have integer or null 'floor'."
+                    )
 
-    # Check if a clean legacy branch slot can be repurposed in place while preserving its primary key.
-    legacy_branch = db.session.execute(
-        db.select(Branch).where(
-            Branch.code.in_(spec["legacy_codes"])
-            | func.lower(Branch.name).in_([n.lower() for n in spec["legacy_names"]])
-        )
-    ).scalar_one_or_none()
+                category_name = _normalize_text(
+                    str(item.get("category_name") or STANDARD_CATEGORY_NAME)
+                )
+                if not category_name:
+                    raise DevInventorySeedError(
+                        f"Manifest room {room_number!r} for branch {code} cannot use empty category_name."
+                    )
 
-    if legacy_branch is not None:
-        _assert_no_branch_dependencies(
-            legacy_branch,
-            f"updating legacy branch {legacy_branch.code} -> {target_code}",
-        )
-        _apply_branch_spec(legacy_branch, spec)
-        db.session.flush()
-        return legacy_branch, "updated"
+                normalized_items.append(
+                    {
+                        "room_number": room_number,
+                        "is_ac": item["is_ac"],
+                        "floor": floor,
+                        "category_name": category_name,
+                        "status": status,
+                        "is_active": bool(item.get("is_active", True)),
+                        "amenities": item.get("amenities") or [],
+                        "notes": item.get("notes"),
+                    }
+                )
+            room_lists[code] = normalized_items
 
-    branch = Branch(
-        name=target_name,
-        code=target_code,
-        address=spec["address"],
-        city=spec["city"],
-        state=spec["state"],
-        country=spec["country"],
-        postal_code=spec["postal_code"],
-        phone=spec["phone"],
-        email=spec["email"],
-        is_active=spec["is_active"],
-    )
-    db.session.add(branch)
-    db.session.flush()
-    return branch, "created"
+    return branch_meta, room_lists
 
 
-def _apply_branch_spec(branch: Branch, spec: dict) -> None:
-    branch.name = spec["name"]
-    branch.code = spec["code"]
-    branch.address = spec["address"]
-    branch.city = spec["city"]
-    branch.state = spec["state"]
-    branch.country = spec["country"]
-    branch.postal_code = spec["postal_code"]
-    branch.phone = spec["phone"]
-    branch.email = spec["email"]
-    branch.is_active = spec["is_active"]
+def _audit_existing_branches(branches: list[Branch]) -> dict[str, Branch]:
+    """Fail safely on any legacy, duplicate, renamed, or ambiguous branch records."""
+    seen_codes: dict[str, Branch] = {}
+    seen_names: dict[str, Branch] = {}
+    matched_by_code: dict[str, Branch] = {}
+
+    for branch in branches:
+        code_key = _normalize_text(branch.code).upper()
+        name_key = _normalize_text(branch.name).lower()
+        city_key = _normalize_text(branch.city).lower()
+
+        if code_key in seen_codes:
+            raise DevInventorySeedError(
+                f"Ambiguous branch code {branch.code!r}: multiple branches share this code "
+                f"(IDs {seen_codes[code_key].id} and {branch.id})."
+            )
+        seen_codes[code_key] = branch
+
+        if name_key in seen_names:
+            raise DevInventorySeedError(
+                f"Ambiguous branch name {branch.name!r}: multiple branches share this name "
+                f"(IDs {seen_names[name_key].id} and {branch.id})."
+            )
+        seen_names[name_key] = branch
+
+        expected_by_code = APPROVED_BY_CODE.get(code_key)
+        expected_by_name = APPROVED_BY_NAME.get(name_key)
+
+        if expected_by_code is None and expected_by_name is None:
+            deps = _count_branch_dependencies(branch.id)
+            raise DevInventorySeedError(
+                f"Unapproved/legacy branch detected (id={branch.id}, code={branch.code!r}, "
+                f"name={branch.name!r}, dependencies={deps}). Automatic repurposing or "
+                "renaming of legacy branches is prohibited before an approved database audit "
+                "and primary-key ID mapping."
+            )
+
+        expected = expected_by_code or expected_by_name
+        assert expected is not None
+        if (
+            code_key != expected["code"].upper()
+            or name_key != expected["name"].lower()
+            or city_key != expected["city"].lower()
+        ):
+            raise DevInventorySeedError(
+                f"Ambiguous branch identity on id={branch.id}: found code={branch.code!r}, "
+                f"name={branch.name!r}, city={branch.city!r}, which conflicts with approved "
+                f"identity code={expected['code']!r}, name={expected['name']!r}, "
+                f"city={expected['city']!r}. Resolve via approved audit before seeding."
+            )
+
+        matched_by_code[expected["code"].upper()] = branch
+
+    return matched_by_code
 
 
-def _ensure_unpriced_standard_category(branch: Branch) -> tuple[RoomCategory, str]:
-    """Create the branch's unpriced Standard category if missing, without altering existing rows."""
-    existing = db.session.execute(
-        db.select(RoomCategory).where(
-            RoomCategory.branch_id == branch.id,
-            func.lower(RoomCategory.name) == STANDARD_CATEGORY_NAME.lower(),
-        )
-    ).scalar_one_or_none()
+def _ensure_unpriced_category(branch: Branch, category_name: str) -> tuple[RoomCategory, bool]:
+    """Return existing category untouched, or create an unpriced category if absent."""
+    existing = RoomCategory.query.filter_by(branch_id=branch.id, name=category_name).first()
     if existing is not None:
-        return existing, "existing"
+        return existing, False
 
     category = RoomCategory(
         branch_id=branch.id,
-        name=STANDARD_CATEGORY_NAME,
-        description="Temporary development room category (pricing not configured).",
+        name=category_name,
+        description=(
+            f"{category_name} category for {branch.name} branch "
+            "(rates governed by authoritative BranchPricingRule; left NULL here)."
+        ),
         base_hourly_rate=None,
         base_full_day_rate=None,
-        max_occupancy=2,
+        max_occupancy=3,
         min_booking_hours=1,
         is_active=True,
     )
     db.session.add(category)
     db.session.flush()
-    return category, "created"
+    return category, True
 
 
-def _seed_branch_rooms(branch: Branch, category: RoomCategory) -> tuple[int, int]:
-    """Idempotently create rooms 101-140 (20 AC, 20 Non-AC) with unconfigured prices."""
-    existing_numbers = {
-        rn.strip().lower()
-        for rn in db.session.execute(
-            db.select(Room.room_number).where(Room.branch_id == branch.id)
-        )
-        .scalars()
-        .all()
-    }
+def _apply_explicit_variable_rooms(
+    branch: Branch,
+    room_specs: list[dict[str, Any]],
+) -> tuple[int, int]:
+    """Insert only explicitly declared missing rooms; never alter existing rooms or prices."""
+    existing_rooms = Room.query.filter_by(branch_id=branch.id).all()
+    existing_by_number = {_normalize_text(room.room_number).lower(): room for room in existing_rooms}
 
-    created_count = 0
-    existing_count = 0
-
-    for num in range(ROOM_NUMBER_START, ROOM_NUMBER_END + 1):
-        room_number = str(num)
-        if room_number.lower() in existing_numbers:
-            existing_count += 1
+    created_rooms = 0
+    created_categories = 0
+    for spec in room_specs:
+        lowered_num = spec["room_number"].lower()
+        if lowered_num in existing_by_number:
             continue
 
-        is_ac = num <= AC_CUTOFF_ROOM_NUMBER
-        floor = ((num - ROOM_NUMBER_START) // 10) + 1
+        category, cat_created = _ensure_unpriced_category(branch, spec["category_name"])
+        if cat_created:
+            created_categories += 1
+
         room = Room(
             branch_id=branch.id,
             category_id=category.id,
-            room_number=room_number,
-            floor=floor,
-            status="available",
-            is_active=True,
-            is_ac=is_ac,
-            amenities=[],
+            room_number=spec["room_number"],
+            floor=spec["floor"],
+            status=spec["status"],
+            is_active=spec["is_active"],
+            is_ac=spec["is_ac"],
+            amenities=spec["amenities"],
             hourly_rate=None,
             full_day_rate=None,
             min_booking_hours=None,
             max_occupancy=None,
-            notes=None,
+            notes=spec["notes"],
         )
-        room.branch = branch
-        room.category = category
         db.session.add(room)
-        created_count += 1
+        existing_by_number[lowered_num] = room
+        created_rooms += 1
 
     db.session.flush()
-    return created_count, existing_count
+    return created_rooms, created_categories
 
 
-def seed_dev_inventory(*, dry_run: bool = False, confirm: bool = False) -> dict[str, int | bool]:
-    """Safely seed temporary Hyderabad dev branches, unpriced Standard categories, and 160 rooms."""
+def seed_dev_inventory(
+    *,
+    dry_run: bool = False,
+    confirm: bool = False,
+    inventory_manifest: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Verify approved branches and optionally seed explicit variable dev room inventory.
+
+    Without an explicit `inventory_manifest`, this function creates zero rooms and
+    never invents contact details or prices; it verifies branch identity integrity,
+    preserves all existing primary keys, rooms, bookings, and authoritative prices,
+    and reports current per-branch variable inventory counts.
+    """
     if not dry_run and not confirm:
         raise DevInventorySeedError(
-            "Confirmation required: pass --confirm to commit dev inventory changes, or --dry-run to preview safely."
+            "Explicit --confirm flag (or dry_run=True) is required before running dev inventory seeding."
         )
 
-    summary = {
-        "dry_run": dry_run,
-        "branches_created": 0,
-        "branches_updated": 0,
-        "branches_existing": 0,
-        "categories_created": 0,
-        "categories_existing": 0,
-        "rooms_created": 0,
-        "rooms_existing": 0,
-    }
+    app = db.get_app() if hasattr(db, "get_app") else None
+    if app is None:
+        from flask import current_app
+
+        app = current_app
+
+    target_info = validate_dev_environment(app)
+    branch_meta, room_lists = _validate_manifest(inventory_manifest)
+
+    existing_branches = Branch.query.order_by(Branch.id.asc()).all()
+    matched_branches = _audit_existing_branches(existing_branches)
+
+    branches_created = 0
+    categories_created = 0
+    rooms_created = 0
+    branch_summaries: list[dict[str, Any]] = []
 
     try:
-        for spec in DEV_HYDERABAD_BRANCHES:
-            branch, branch_action = _resolve_or_prepare_branch(spec)
-            summary[f"branches_{branch_action}"] += 1
+        for spec in APPROVED_BRANCH_IDENTITIES:
+            code_key = spec["code"].upper()
+            branch = matched_branches.get(code_key)
 
-            category, cat_action = _ensure_unpriced_standard_category(branch)
-            summary[f"categories_{cat_action}"] += 1
+            if branch is None:
+                meta = branch_meta.get(code_key)
+                if meta is None:
+                    raise DevInventorySeedError(
+                        f"Approved branch {spec['name']} ({spec['code']}) does not exist yet, "
+                        "and no verified branch metadata was provided. Refusing to invent "
+                        "addresses, phone numbers, or emails."
+                    )
+                branch = Branch(
+                    code=spec["code"],
+                    name=spec["name"],
+                    city=spec["city"],
+                    state=spec["state"],
+                    country=spec["country"],
+                    phone=meta["phone"],
+                    address=meta.get("address"),
+                    postal_code=meta.get("postal_code"),
+                    whatsapp=meta.get("whatsapp"),
+                    email=meta.get("email"),
+                    google_maps_url=meta.get("google_maps_url"),
+                    is_active=bool(meta.get("is_active", True)),
+                )
+                db.session.add(branch)
+                db.session.flush()
+                branches_created += 1
 
-            rooms_created, rooms_existing = _seed_branch_rooms(branch, category)
-            summary["rooms_created"] += rooms_created
-            summary["rooms_existing"] += rooms_existing
+            # Ensure at least one unpriced Standard category only if the branch has none,
+            # preserving any existing category names/rates untouched.
+            if RoomCategory.query.filter_by(branch_id=branch.id).count() == 0:
+                _, cat_created = _ensure_unpriced_category(branch, STANDARD_CATEGORY_NAME)
+                if cat_created:
+                    categories_created += 1
 
-            print(
-                f"[{branch_action.upper()}] {branch.code} (id={branch.id}, {branch.name}) | "
-                f"category={category.name} ({cat_action}, rates=None) | "
-                f"rooms: +{rooms_created} created, {rooms_existing} existing"
+            manifest_rooms = room_lists.get(code_key, [])
+            if manifest_rooms:
+                added_rooms, added_cats = _apply_explicit_variable_rooms(branch, manifest_rooms)
+                rooms_created += added_rooms
+                categories_created += added_cats
+
+            current_rooms = Room.query.filter_by(branch_id=branch.id).order_by(Room.id.asc()).all()
+            ac_count = sum(1 for r in current_rooms if bool(r.is_ac))
+            non_ac_count = sum(1 for r in current_rooms if not bool(r.is_ac))
+            branch_summaries.append(
+                {
+                    "id": branch.id,
+                    "code": branch.code,
+                    "name": branch.name,
+                    "city": branch.city,
+                    "total_rooms": len(current_rooms),
+                    "ac_rooms": ac_count,
+                    "non_ac_rooms": non_ac_count,
+                    "pricing_rules_count": int(
+                        BranchPricingRule.query.filter_by(branch_id=branch.id).count()
+                    ),
+                }
             )
 
         if dry_run:
             db.session.rollback()
-            print("[DRY-RUN] Rolled back all planned changes; database was not modified.")
         else:
             db.session.commit()
-            print("[COMMITTED] Development inventory seed completed.")
     except Exception:
         db.session.rollback()
         raise
 
-    return summary
+    return {
+        "dry_run": dry_run,
+        "target": target_info,
+        "branches_created": branches_created,
+        "categories_created": categories_created,
+        "rooms_created": rooms_created,
+        "branches": branch_summaries,
+    }
+
+
+def _load_manifest_file(manifest_path: str | None) -> dict[str, Any] | None:
+    if not manifest_path:
+        return None
+    path = Path(manifest_path)
+    if not path.is_file():
+        raise DevInventorySeedError(f"Inventory manifest file not found: {manifest_path}")
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise DevInventorySeedError(f"Invalid JSON in inventory manifest {manifest_path}: {exc}") from exc
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Development-only temporary inventory seeder (4 Hyderabad branches, "
-            "unpriced Standard categories, 160 rooms 101-140)."
+            "Development-only HotelHGrand branch identity verification and "
+            "optional variable room inventory seeder."
         )
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Validate safety checks and preview changes, then roll back without committing.",
+        help="Run all safety checks and simulated writes, then roll back without committing.",
     )
     parser.add_argument(
         "--confirm",
         action="store_true",
-        help="Explicitly confirm committing temporary development inventory changes.",
+        help="Explicitly confirm committing changes in this local/development database.",
+    )
+    parser.add_argument(
+        "--inventory-file",
+        dest="inventory_file",
+        default=None,
+        help=(
+            "Optional path to a JSON manifest supplying verified missing branch contact "
+            "fields and/or explicit per-branch variable room inventory."
+        ),
     )
     args = parser.parse_args(argv)
+
+    if not args.dry_run and not args.confirm:
+        print(
+            "Refusing to commit without --confirm. Pass --dry-run to preview or --confirm to apply.",
+            file=sys.stderr,
+        )
+        return 2
 
     app = create_app()
     with app.app_context():
         try:
-            validate_dev_environment(app)
-            summary = seed_dev_inventory(dry_run=args.dry_run, confirm=args.confirm)
+            manifest = _load_manifest_file(args.inventory_file)
+            summary = seed_dev_inventory(
+                dry_run=bool(args.dry_run),
+                confirm=bool(args.confirm),
+                inventory_manifest=manifest,
+            )
         except DevInventorySeedError as exc:
-            print(f"[ABORTED] {exc}", file=sys.stderr)
-            return 2
+            print(f"Aborted: {exc}", file=sys.stderr)
+            return 1
 
-    print(
-        "Summary: "
-        f"branches(created={summary['branches_created']}, updated={summary['branches_updated']}, existing={summary['branches_existing']}), "
-        f"categories(created={summary['categories_created']}, existing={summary['categories_existing']}), "
-        f"rooms(created={summary['rooms_created']}, existing={summary['rooms_existing']})"
-    )
+    print(json.dumps(summary, indent=2))
     return 0
 
 

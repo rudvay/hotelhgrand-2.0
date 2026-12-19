@@ -1,5 +1,6 @@
-import { ArrowRight, Building2, ExternalLink, Mail, MapPin, MessageCircle, Phone } from "lucide-react";
+import { ArrowRight, Building2, Camera, ExternalLink, Mail, MapPin, MessageCircle, Phone } from "lucide-react";
 import type { PublicBranch } from "../../types/api";
+import { getBranchMedia } from "../../utils/hotelMedia";
 import { ButtonLink } from "./Button";
 import { Card, CardBody } from "./Card";
 
@@ -36,9 +37,24 @@ export function BranchCard({ branch }: { branch: PublicBranch }) {
     branch.google_maps_url && /^https?:\/\//i.test(branch.google_maps_url.trim())
       ? branch.google_maps_url.trim()
       : null;
+  const media = getBranchMedia(branch);
 
   return (
     <Card interactive>
+      <div className="branch-card-media">
+        {media.src ? (
+          <img src={media.src} alt={media.alt} loading="lazy" />
+        ) : (
+          <div className="branch-card-media-placeholder">
+            <Camera size={24} aria-hidden="true" />
+            <strong style={{ fontSize: "0.95rem" }}>{branch.name}</strong>
+            <span style={{ fontSize: "0.78rem" }}>
+              Property photography will be published once verified branch photos are added
+            </span>
+          </div>
+        )}
+      </div>
+
       <CardBody className="branch-card-body">
         <div className="branch-card-header">
           <div className="branch-card-top">
@@ -128,16 +144,21 @@ export function BranchCard({ branch }: { branch: PublicBranch }) {
         </div>
 
         <div className="branch-card-footer">
-          <span style={{ fontSize: "0.8125rem", color: "var(--color-text-muted)" }}>
-            {branch.country}
-          </span>
+          <ButtonLink
+            to={`/categories?branch_id=${branch.id}`}
+            variant="secondary"
+            size="sm"
+            aria-label={`View rooms at ${branch.name}`}
+          >
+            View Rooms
+          </ButtonLink>
           <ButtonLink
             to={`/categories?branch_id=${branch.id}`}
             variant="primary"
             size="sm"
-            aria-label={`Explore categories at ${branch.name}`}
+            aria-label={`Book stay at ${branch.name}`}
           >
-            Explore categories
+            Book Now
             <ArrowRight size={15} aria-hidden="true" />
           </ButtonLink>
         </div>

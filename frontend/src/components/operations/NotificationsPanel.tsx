@@ -1,5 +1,5 @@
 import { Bell, CheckCheck, RefreshCw } from "lucide-react";
-import type { DashboardNotificationRecord } from "../../types/api";
+import type { DashboardNotificationRecord, DashboardNotificationType } from "../../types/api";
 import {
   formatBookingDateTime,
   formatNotificationTypeLabel,
@@ -7,16 +7,34 @@ import {
 import { Button } from "../common/Button.tsx";
 import { EmptyState, ErrorState, LoadingState } from "../common/StateFeedback.tsx";
 
+const NOTIFICATION_TYPE_OPTIONS: Array<{ value: "" | DashboardNotificationType; label: string }> = [
+  { value: "", label: "All Alert Types" },
+  { value: "guest_booking_confirmed", label: "Online Booking" },
+  { value: "booking_created", label: "New Desk Booking" },
+  { value: "booking_cancelled", label: "Booking Cancelled" },
+  { value: "booking_checked_in", label: "Guest Checked In" },
+  { value: "booking_checked_out", label: "Guest Checked Out" },
+  { value: "payment_succeeded", label: "Payment Succeeded" },
+  { value: "payment_failed", label: "Payment Failed" },
+  { value: "room_unavailable", label: "Room Unavailable" },
+  { value: "maintenance_reported", label: "Maintenance Reported" },
+  { value: "late_payment_after_cancellation", label: "Late Payment Review" },
+];
+
 export interface NotificationsPanelProps {
   notifications: readonly DashboardNotificationRecord[];
   unreadCount: number;
   unreadOnly: boolean;
+  notificationTypeFilter?: DashboardNotificationType | "";
   loading?: boolean;
   error?: string | null;
   busyNotificationId?: number | null;
+  markingAllRead?: boolean;
   onToggleUnreadOnly: (unreadOnly: boolean) => void;
+  onNotificationTypeChange?: (type: DashboardNotificationType | "") => void;
   onRefresh: () => void;
   onMarkRead: (notification: DashboardNotificationRecord) => void;
+  onMarkAllRead?: () => void;
   onInspectBooking?: (bookingId: number) => void;
 }
 
@@ -24,12 +42,16 @@ export function NotificationsPanel({
   notifications,
   unreadCount,
   unreadOnly,
+  notificationTypeFilter = "",
   loading = false,
   error = null,
   busyNotificationId = null,
+  markingAllRead = false,
   onToggleUnreadOnly,
+  onNotificationTypeChange,
   onRefresh,
   onMarkRead,
+  onMarkAllRead,
   onInspectBooking,
 }: NotificationsPanelProps) {
   return (
@@ -46,11 +68,28 @@ export function NotificationsPanel({
             </span>
           </div>
           <p className="ops-status-note">
-            Real-time branch alerts for new online confirmations and booking review events.
+            Branch alerts for new bookings, cancellations, check-ins, check-outs, payments, and room status updates.
           </p>
         </div>
 
         <div className="ops-inline-badges">
+          {onNotificationTypeChange ? (
+            <select
+              className="select"
+              value={notificationTypeFilter}
+              onChange={(e) =>
+                onNotificationTypeChange(e.target.value as DashboardNotificationType | "")
+              }
+              aria-label="Filter notifications by alert type"
+              style={{ minWidth: "170px", minHeight: "36px", padding: "6px 10px" }}
+            >
+              {NOTIFICATION_TYPE_OPTIONS.map((opt) => (
+                <option key={opt.value || "all"} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          ) : null}
           <Button
             variant={unreadOnly ? "primary" : "secondary"}
             size="sm"
@@ -58,6 +97,17 @@ export function NotificationsPanel({
           >
             {unreadOnly ? "Showing Unread" : "All Notifications"}
           </Button>
+          {onMarkAllRead && unreadCount > 0 ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={markingAllRead}
+              onClick={onMarkAllRead}
+            >
+              <CheckCheck size={14} aria-hidden="true" />
+              {markingAllRead ? "Marking All..." : "Mark All Read"}
+            </Button>
+          ) : null}
           <Button
             variant="secondary"
             size="sm"
@@ -91,7 +141,7 @@ export function NotificationsPanel({
             message={
               unreadOnly
                 ? "All current branch alerts have been reviewed."
-                : "New online bookings and review alerts will appear here."
+                : "New booking, payment, and room alerts will appear here."
             }
           />
         </div>
@@ -99,6 +149,7 @@ export function NotificationsPanel({
         <div className="ops-dashboard-stack" style={{ gap: "var(--space-3)" }}>
           {notifications.map((item) => {
             const busy = busyNotificationId === item.id;
+            const bookingId = item.booking_id;
             return (
               <article
                 key={item.id}
@@ -116,6 +167,11 @@ export function NotificationsPanel({
                     {item.branch ? (
                       <span className="badge badge-navy">
                         {item.branch.name} ({item.branch.code})
+                      </span>
+                    ) : null}
+                    {item.room && !item.booking ? (
+                      <span className="badge badge-neutral">
+                        Room {item.room.room_number}
                       </span>
                     ) : null}
                     {!item.is_read ? (
@@ -137,11 +193,11 @@ export function NotificationsPanel({
                       {item.booking.room_number ? ` · Room ${item.booking.room_number}` : ""}
                     </span>
                   ) : null}
-                  {onInspectBooking && item.booking_id ? (
+                  {onInspectBooking && bookingId !== null ? (
                     <Button
                       variant="ghost"
                       size="sm"
-                      onClick={() => onInspectBooking(item.booking_id)}
+                      onClick={() => onInspectBooking(bookingId)}
                     >
                       Inspect Booking
                     </Button>

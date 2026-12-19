@@ -58,3 +58,19 @@ export async function logoutSession(): Promise<void> {
     clearStoredTokens();
   }
 }
+
+export async function changeOwnPassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<LoginResponse> {
+  const data = await apiPost<LoginResponse>(
+    "/auth/change-password",
+    { current_password: currentPassword, new_password: newPassword },
+    { auth: true }
+  );
+  setStoredTokens({
+    access_token: data.access_token,
+    refresh_token: data.refresh_token,
+  });
+  return data;
+}

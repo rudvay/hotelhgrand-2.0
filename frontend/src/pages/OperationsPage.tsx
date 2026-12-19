@@ -57,6 +57,7 @@ import {
   fetchNotifications,
   fetchPaymentSummary,
   fetchUnreadNotificationCount,
+  markAllNotificationsRead,
   markNotificationRead,
   markBookingNoShow,
   refundPayment,
@@ -74,6 +75,7 @@ import type {
   CreateBookingPayload,
   CreatePaymentPayload,
   DashboardNotificationRecord,
+  DashboardNotificationType,
   OwnerFeedbackListResponse,
   OwnerFeedbackSummaryResponse,
   PaymentRecord,
@@ -1860,12 +1862,16 @@ export interface OperationsDashboardViewProps {
   unreadNotificationsCount?: number;
   notifications?: readonly DashboardNotificationRecord[];
   notificationsUnreadOnly?: boolean;
+  notificationTypeFilter?: DashboardNotificationType | "";
   notificationsLoading?: boolean;
   notificationsError?: string | null;
   busyNotificationId?: number | null;
+  markingAllNotificationsRead?: boolean;
   onToggleNotificationsUnreadOnly?: (val: boolean) => void;
+  onNotificationTypeChange?: (val: DashboardNotificationType | "") => void;
   onRefreshNotifications?: () => void;
   onMarkNotificationRead?: (n: DashboardNotificationRecord) => void;
+  onMarkAllNotificationsRead?: () => void;
   onInspectNotificationBooking?: (bookingId: number) => void;
   queueBookings?: readonly StaffBooking[];
   queueTab?: OperationalQueueTab;
@@ -1971,12 +1977,16 @@ export function OperationsDashboardView({
   unreadNotificationsCount = 0,
   notifications = [],
   notificationsUnreadOnly = false,
+  notificationTypeFilter = "",
   notificationsLoading = false,
   notificationsError = null,
   busyNotificationId = null,
+  markingAllNotificationsRead = false,
   onToggleNotificationsUnreadOnly,
+  onNotificationTypeChange,
   onRefreshNotifications,
   onMarkNotificationRead,
+  onMarkAllNotificationsRead,
   onInspectNotificationBooking,
   queueBookings = [],
   queueTab = "arrivals",
@@ -2085,6 +2095,12 @@ export function OperationsDashboardView({
               <ButtonLink to="/manage/rooms" variant="secondary" size="sm">
                 Manage Rooms
               </ButtonLink>
+              <ButtonLink to="/manage/finance" variant="secondary" size="sm">
+                Finance
+              </ButtonLink>
+              <ButtonLink to="/manage/team" variant="secondary" size="sm">
+                Staff &amp; Payroll
+              </ButtonLink>
             </div>
           </div>
         </header>
@@ -2170,12 +2186,16 @@ export function OperationsDashboardView({
                 notifications={notifications}
                 unreadCount={unreadNotificationsCount}
                 unreadOnly={notificationsUnreadOnly}
+                notificationTypeFilter={notificationTypeFilter}
                 loading={notificationsLoading}
                 error={notificationsError}
                 busyNotificationId={busyNotificationId}
+                markingAllRead={markingAllNotificationsRead}
                 onToggleUnreadOnly={onToggleNotificationsUnreadOnly}
+                onNotificationTypeChange={onNotificationTypeChange}
                 onRefresh={onRefreshNotifications}
                 onMarkRead={onMarkNotificationRead}
+                onMarkAllRead={onMarkAllNotificationsRead}
                 onInspectBooking={onInspectNotificationBooking}
               />
             ) : null}
@@ -2505,7 +2525,9 @@ export function OperationsPage() {
   // Notifications, Operational Queues, and Owner Feedback states
   const [notificationsOpen, setNotificationsOpen] = useState<boolean>(false);
   const [notificationsUnreadOnly, setNotificationsUnreadOnly] = useState<boolean>(false);
+  const [notificationTypeFilter, setNotificationTypeFilter] = useState<DashboardNotificationType | "">("");
   const [busyNotificationId, setBusyNotificationId] = useState<number | null>(null);
+  const [markingAllNotificationsRead, setMarkingAllNotificationsRead] = useState<boolean>(false);
   const [queueTab, setQueueTab] = useState<OperationalQueueTab>("arrivals");
   const [ownerFeedbackRatingFilter, setOwnerFeedbackRatingFilter] = useState<number | null>(null);
   const [ownerFeedbackDateFrom, setOwnerFeedbackDateFrom] = useState<string>("");
@@ -2691,13 +2713,14 @@ export function OperationsPage() {
             {
               branch_id: scope.effectiveBranchId,
               is_read: notificationsUnreadOnly ? false : undefined,
+              notification_type: notificationTypeFilter,
               limit: 20,
               page: 1,
             },
             signal
           )
         : Promise.resolve(null),
-    [canLoadDashboard, notificationsOpen, scope.effectiveBranchId, notificationsUnreadOnly]
+    [canLoadDashboard, notificationsOpen, scope.effectiveBranchId, notificationsUnreadOnly, notificationTypeFilter]
   );
 
   // Refresh unread count gently on window focus/visibility restore or 60s interval without excessive polling
@@ -3621,6 +3644,20 @@ export function OperationsPage() {
     [busyNotificationId, unreadNotificationsState, notificationsState]
   );
 
+  const handleMarkAllNotificationsRead = useCallback(async () => {
+    if (markingAllNotificationsRead) {
+      return;
+    }
+    setMarkingAllNotificationsRead(true);
+    try {
+      await markAllNotificationsRead(scope.effectiveBranchId);
+      unreadNotificationsState.reload();
+      notificationsState.reload();
+    } finally {
+      setMarkingAllNotificationsRead(false);
+    }
+  }, [markingAllNotificationsRead, scope.effectiveBranchId, unreadNotificationsState, notificationsState]);
+
   const handleInspectNotificationBooking = useCallback(
     async (bookingId: number) => {
       const cached =
@@ -3745,16 +3782,22 @@ export function OperationsPage() {
       }
       notifications={notificationsState.data?.notifications ?? []}
       notificationsUnreadOnly={notificationsUnreadOnly}
+      notificationTypeFilter={notificationTypeFilter}
       notificationsLoading={notificationsState.loading}
       notificationsError={notificationsState.error}
       busyNotificationId={busyNotificationId}
+      markingAllNotificationsRead={markingAllNotificationsRead}
       onToggleNotificationsUnreadOnly={setNotificationsUnreadOnly}
+      onNotificationTypeChange={setNotificationTypeFilter}
       onRefreshNotifications={() => {
         unreadNotificationsState.reload();
         notificationsState.reload();
       }}
       onMarkNotificationRead={(n) => {
         void handleMarkNotificationRead(n);
+      }}
+      onMarkAllNotificationsRead={() => {
+        void handleMarkAllNotificationsRead();
       }}
       onInspectNotificationBooking={(bookingId) => {
         void handleInspectNotificationBooking(bookingId);

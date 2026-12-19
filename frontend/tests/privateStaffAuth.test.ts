@@ -190,8 +190,11 @@ test("Public desktop and mobile navigation contain zero login/register links", (
   // Desktop navigation when unauthenticated
   const desktopGuestHtml = renderWithAuthContext(null, React.createElement(Navbar), "/");
   assert.match(desktopGuestHtml, /href="\/"/);
-  assert.match(desktopGuestHtml, /href="\/branches"/);
+  assert.match(desktopGuestHtml, /href="\/#about"/);
   assert.match(desktopGuestHtml, /href="\/categories"/);
+  assert.match(desktopGuestHtml, /href="\/#facilities"/);
+  assert.match(desktopGuestHtml, /href="\/#gallery"/);
+  assert.match(desktopGuestHtml, /href="\/#contact"/);
   for (const forbidden of [
     /Owner Portal/i,
     /Owner Sign In/i,
@@ -228,7 +231,7 @@ test("Public desktop and mobile navigation contain zero login/register links", (
     )
   );
   assert.match(mobileGuestHtml, /id="mobile-navigation"/);
-  assert.match(mobileGuestHtml, /Branches/);
+  assert.match(mobileGuestHtml, /Facilities/);
   assert.match(mobileGuestHtml, /Room Categories/);
   for (const forbidden of [
     /Owner/i,

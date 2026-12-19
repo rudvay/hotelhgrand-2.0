@@ -22,7 +22,7 @@ def upgrade():
             sa.Column(
                 "post_cancellation",
                 sa.Boolean(),
-                server_default=sa.text("0"),
+                server_default=sa.false(),
                 nullable=False,
             )
         )
@@ -30,7 +30,7 @@ def upgrade():
             sa.Column(
                 "requires_investigation",
                 sa.Boolean(),
-                server_default=sa.text("0"),
+                server_default=sa.false(),
                 nullable=False,
             )
         )
@@ -248,7 +248,7 @@ def upgrade():
             op.execute(
                 sa.text(
                     "UPDATE dashboard_notifications "
-                    "SET event_key = notification_type || ':' || booking_id "
+                    "SET event_key = notification_type || ':' || CAST(booking_id AS TEXT) "
                     "WHERE event_key IS NULL"
                 )
             )
@@ -289,7 +289,7 @@ def downgrade():
         netbanking_count = bind.execute(
             sa.text(
                 "SELECT COUNT(*) FROM payments WHERE payment_method = 'netbanking' "
-                "OR post_cancellation = 1 OR requires_investigation = 1"
+                "OR post_cancellation IS TRUE OR requires_investigation IS TRUE"
             )
         ).scalar_one()
         if netbanking_count > 0:
