@@ -22,6 +22,29 @@ export const CATEGORY_UNAVAILABLE_NOTICE =
   "No rooms in this category are currently available for the selected time window.";
 
 /**
+ * Strip stale development placeholder text from public room category descriptions.
+ */
+export function sanitizePublicCategoryDescription(
+  description: string | null | undefined
+): string | null {
+  if (typeof description !== "string") {
+    return null;
+  }
+  const cleaned = description.trim();
+  if (!cleaned) {
+    return null;
+  }
+  const lowered = cleaned.toLowerCase();
+  if (
+    lowered.startsWith("temporary development room category") ||
+    lowered.includes("pricing not configured")
+  ) {
+    return null;
+  }
+  return cleaned;
+}
+
+/**
  * Return false when the room record is missing or marked operationally unbookable by the backend.
  * Treats undefined as bookable for backwards compatibility with minimal test fixtures.
  */

@@ -98,3 +98,80 @@ export function validateOwnerPasswordChangeForm(
   }
   return { ok: true, currentPassword, newPassword, confirmPassword };
 }
+
+export interface OwnerSmtpFormErrors {
+  host?: string;
+  port?: string;
+  fromEmail?: string;
+  testRecipientEmail?: string;
+}
+
+export interface OwnerSmtpFormInput {
+  host: string;
+  port: string;
+  securityMode: "starttls" | "ssl" | "none";
+  fromEmail: string;
+  username: string;
+  password: string;
+  clearPassword: boolean;
+}
+
+/** Validate Owner SMTP configuration inputs before sending to backend. */
+export function validateOwnerSmtpForm(input: OwnerSmtpFormInput):
+  | {
+      ok: true;
+      payload: {
+        host: string;
+        port: number;
+        security_mode: "starttls" | "ssl" | "none";
+        from_email: string;
+        username: string;
+        password?: string;
+        clear_password: boolean;
+      };
+    }
+  | { ok: false; errors: OwnerSmtpFormErrors } {
+  const errors: OwnerSmtpFormErrors = {};
+  const host = input.host.trim();
+  if (!host || /\s/.test(host)) {
+    errors.host = "Enter a valid SMTP server hostname (without spaces).";
+  }
+
+  const parsedPort = Number(input.port.trim());
+  if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+    errors.port = "SMTP port must be a whole number between 1 and 65535.";
+  }
+
+  const emailCheck = validateContactEmail(input.fromEmail);
+  if (emailCheck.error) {
+    errors.fromEmail = emailCheck.error;
+  }
+
+  if (Object.keys(errors).length > 0) {
+    return { ok: false, errors };
+  }
+
+  return {
+    ok: true,
+    payload: {
+      host,
+      port: parsedPort,
+      security_mode: input.securityMode,
+      from_email: emailCheck.value,
+      username: input.username.trim(),
+      ...(input.password.trim() ? { password: input.password } : {}),
+      clear_password: input.clearPassword,
+    },
+  };
+}
+
+/** Validate recipient email address for SMTP test send. */
+export function validateSmtpTestRecipient(
+  rawEmail: string
+): { ok: true; recipientEmail: string } | { ok: false; error: string } {
+  const check = validateContactEmail(rawEmail);
+  if (check.error) {
+    return { ok: false, error: check.error };
+  }
+  return { ok: true, recipientEmail: check.value };
+}

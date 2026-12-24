@@ -15,6 +15,7 @@ export interface ExpenseListFilters {
   category?: string;
   expense_type?: ExpenseType | "";
   branch_id?: number | null;
+  payment_method?: string;
   date_from?: string;
   date_to?: string;
   sort_by?: "expense_date" | "amount" | "created_at";
@@ -82,6 +83,7 @@ export async function fetchExpenses(
       category: filters?.category || undefined,
       expense_type: filters?.expense_type || undefined,
       branch_id: filters?.branch_id ?? undefined,
+      payment_method: filters?.payment_method || undefined,
       date_from: filters?.date_from || undefined,
       date_to: filters?.date_to || undefined,
       sort_by: filters?.sort_by || undefined,
@@ -105,6 +107,7 @@ export async function fetchExpenseSummary(
       category: filters?.category || undefined,
       expense_type: filters?.expense_type || undefined,
       branch_id: filters?.branch_id ?? undefined,
+      payment_method: filters?.payment_method || undefined,
       date_from: filters?.date_from || undefined,
       date_to: filters?.date_to || undefined,
     },

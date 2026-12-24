@@ -251,14 +251,45 @@ test("Phase 2D.3: BranchCard and CategoryCard route to category experience with 
     )
   );
   assert.match(cardHtml, /Standard · AC/);
-  assert.match(cardHtml, /14 rooms available/);
+  assert.match(cardHtml, />Standard</);
+  assert.match(cardHtml, />AC</);
+  assert.doesNotMatch(cardHtml, /rooms? available/i);
+  assert.doesNotMatch(cardHtml, /badge-success/);
+  assert.doesNotMatch(cardHtml, /badge-warning/);
   assert.match(cardHtml, /600/);
   assert.match(cardHtml, /Min 2 hrs/);
   assert.match(cardHtml, /Calculated Total \(3 hrs\)/);
   assert.match(cardHtml, /1,800/);
-  assert.match(cardHtml, /Select Category/);
+  assert.match(cardHtml, /Book Now/);
   assert.match(cardHtml, /href="\/categories\/5\?is_ac=true/);
   assert.doesNotMatch(cardHtml, /Room 10\d/);
+
+  // Deluxe Non-AC card keeps category and Non-AC badges without availability count badge
+  const deluxeNonAcHtml = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      null,
+      React.createElement(CategoryCard, {
+        option: buildCategoryOption({
+          option_key: "8:non_ac",
+          category_id: 8,
+          name: "Deluxe",
+          is_ac: false,
+          ac_label: "Non-AC",
+          available_rooms_count: 20,
+          bookable_rooms_count: 20,
+        }),
+      })
+    )
+  );
+  assert.match(deluxeNonAcHtml, /Deluxe · Non-AC/);
+  assert.match(deluxeNonAcHtml, />Deluxe</);
+  assert.match(deluxeNonAcHtml, />Non-AC</);
+  assert.match(deluxeNonAcHtml, /Book Now/);
+  assert.doesNotMatch(deluxeNonAcHtml, /20 rooms available/i);
+  assert.doesNotMatch(deluxeNonAcHtml, /rooms? available/i);
+  assert.doesNotMatch(deluxeNonAcHtml, /badge-success/);
+  assert.doesNotMatch(deluxeNonAcHtml, /badge-warning/);
 
   // Unpriced category shows "Price not configured" and disables booking
   const unpricedCardHtml = renderToStaticMarkup(
@@ -283,7 +314,7 @@ test("Phase 2D.3: BranchCard and CategoryCard route to category experience with 
   );
   assert.match(unpricedCardHtml, /Price not configured/);
   assert.match(unpricedCardHtml, /disabled=""/);
-  assert.doesNotMatch(unpricedCardHtml, /Select Category/);
+  assert.doesNotMatch(unpricedCardHtml, /Book Now/);
 });
 
 test("Phase 2D.3: CategoryDetailsPage shows hourly price, AC/Non-AC options, calculated total, and disables unpriced booking", () => {
@@ -733,4 +764,68 @@ test("Phase 2D.3: publicApi calls /public/categories and /public/categories/:id 
   assert.match(appSrc, /path="\/manage\/rooms"/);
   assert.doesNotMatch(appSrc, /<RoomDetailsPage/);
   assert.doesNotMatch(appSrc, /<RoomsPage/);
+});
+
+test("CategoryCard strips placeholder dev description when package pricing is configured and shows Book Now", () => {
+  const pkgOption = buildCategoryOption({
+    option_key: "6:non_ac",
+    category_id: 6,
+    is_ac: false,
+    ac_label: "Non-AC",
+    description: "Temporary development room category (pricing not configured).",
+    hourly_rate: null,
+    full_day_rate: null,
+    pricing_mode: "package",
+    is_price_configured: true,
+    pricing_packages: [
+      {
+        id: 101,
+        branch_id: 2,
+        category_id: 6,
+        is_ac: false,
+        duration_hours: 1,
+        package_price: 999,
+        included_occupancy: 2,
+        max_occupancy: 4,
+        extra_person_fee: 300,
+        weekday: null,
+        is_special: false,
+        special_name: null,
+        special_inclusions: null,
+      },
+      {
+        id: 102,
+        branch_id: 2,
+        category_id: 6,
+        is_ac: false,
+        duration_hours: 2,
+        package_price: 599,
+        included_occupancy: 2,
+        max_occupancy: 4,
+        extra_person_fee: 300,
+        weekday: null,
+        is_special: false,
+        special_name: null,
+        special_inclusions: null,
+      },
+    ],
+  });
+  const html = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      null,
+      React.createElement(CategoryCard, { option: pkgOption })
+    )
+  );
+  assert.doesNotMatch(html, /Temporary development room category/);
+  assert.doesNotMatch(html, /pricing not configured/i);
+  assert.match(html, /999/);
+  assert.match(html, /599/);
+  assert.match(html, /Book Now/);
+
+  const globalCss = fs.readFileSync(path.join(SRC_ROOT, "styles/global.css"), "utf8");
+  assert.match(globalCss, /\.card\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;/s);
+  assert.match(globalCss, /\.room-card-body\s*\{[^}]*flex:\s*1 1 auto;/s);
+  assert.doesNotMatch(globalCss, /\.room-card-body\s*\{[^}]*height:\s*100%;/s);
+  assert.match(globalCss, /\.branch-card-body\s*\{[^}]*flex:\s*1 1 auto;/s);
 });

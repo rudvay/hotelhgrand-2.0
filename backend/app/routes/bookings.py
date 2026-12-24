@@ -15,7 +15,9 @@ from app.auth.decorators import (
 from app.extensions import db
 from app.models import (
     BOOKING_STATUSES,
+    CANCELLATION_INITIATORS,
     Booking,
+    Payment,
     Room,
     User,
 )
@@ -28,6 +30,7 @@ from app.routes.helpers import (
     get_json_body,
     json_error,
     paginate_select,
+    parse_bool,
     parse_date_range,
     parse_int,
     parse_pagination_params,
@@ -35,6 +38,8 @@ from app.routes.helpers import (
 )
 from app.services.availability import (
     BLOCKING_BOOKING_STATUSES,
+    SUPPORTED_CURRENCY,
+    ZERO_MONEY,
     compute_booking_balance,
     is_room_available,
     lock_booking_payments_for_update,
@@ -42,6 +47,7 @@ from app.services.availability import (
     lock_room_for_update,
     parse_utc_datetime,
     resolve_room_booking_pricing,
+    to_money_decimal,
     validate_booking_source,
     validate_booking_type,
     validate_room_and_category_bookable,
@@ -50,13 +56,22 @@ from app.services.availability import (
 from app.services.booking_service import (
     EDITABLE_BOOKING_STATUSES as _SHARED_EDITABLE_BOOKING_STATUSES,
     MAX_SPECIAL_REQUESTS_LENGTH as _SHARED_MAX_SPECIAL_REQUESTS_LENGTH,
+    compute_public_booking_request_hash,
+    compute_public_category_booking_request_hash,
     execute_locked_booking_cancellation,
     execute_locked_booking_creation,
+    execute_locked_category_booking_creation,
+    resolve_booking_cancellation_audit,
+    resolve_or_create_guest_customer,
+    sweep_expired_unpaid_bookings_safely,
+    validate_guest_contact,
+    validate_idempotency_key_header,
     validate_special_requests as _validate_special_requests,
 )
 from app.services.notification_service import (
     notify_booking_checked_in,
     notify_booking_checked_out,
+    notify_payment_succeeded,
 )
 
 bookings_bp = Blueprint("bookings", __name__, url_prefix="/api/bookings")
@@ -96,6 +111,32 @@ def _format_dt(dt: datetime | None) -> str | None:
 
 def serialize_booking(booking: Booking) -> dict:
     """Serialize a Booking model into a JSON-safe dictionary."""
+    payments_list = list(booking.payments or [])
+    booking_total, paid_amount, refunded_amount, outstanding_balance = compute_booking_balance(
+        booking, payments_list
+    )
+    if paid_amount <= ZERO_MONEY and refunded_amount > ZERO_MONEY:
+        payment_status = "refunded"
+    elif booking_total <= ZERO_MONEY or paid_amount <= ZERO_MONEY:
+        payment_status = "unpaid"
+    elif outstanding_balance <= ZERO_MONEY:
+        payment_status = "paid"
+    else:
+        payment_status = "partially_paid"
+
+    late_payment_review = any(
+        bool(getattr(p, "post_cancellation", False))
+        and bool(getattr(p, "requires_investigation", False))
+        and getattr(p, "investigation_status", None) == "late_payment_review"
+        for p in payments_list
+    )
+
+    guest_name = booking.guest_name or (booking.customer.full_name if booking.customer else None)
+    guest_email = booking.guest_email or (booking.customer.email if booking.customer else None)
+    guest_phone = booking.guest_phone or (booking.customer.phone if booking.customer else None)
+
+    cancellation_audit = resolve_booking_cancellation_audit(booking)
+
     data = {
         "id": booking.id,
         "booking_reference": booking.booking_reference,
@@ -122,11 +163,36 @@ def serialize_booking(booking: Booking) -> dict:
         "extra_person_count": booking.extra_person_count or 0,
         "extra_person_fee_total": float(booking.extra_person_fee_total or 0),
         "pricing_snapshot": booking.pricing_snapshot,
+        "currency": SUPPORTED_CURRENCY,
+        "payment_status": payment_status,
+        "late_payment_review": late_payment_review,
+        "paid_amount": float(paid_amount),
+        "refunded_amount": float(refunded_amount),
+        "outstanding_balance": float(outstanding_balance),
         "special_requests": booking.special_requests,
-        "cancellation_reason": booking.cancellation_reason,
+        "cancellation_reason": cancellation_audit["cancellation_reason"],
+        "cancelled_by": cancellation_audit["cancelled_by_user_id"],
+        "cancelled_at": cancellation_audit["cancelled_at"],
+        "cancelled_at_ist": cancellation_audit["cancelled_at_ist"],
+        "cancellation_initiator": cancellation_audit["initiated_by"],
+        "cancellation_source": cancellation_audit["cancellation_source"],
+        "cancellation_audit": cancellation_audit,
+        "cancelled_by_user": cancellation_audit["cancelled_by_user"],
         "created_at": _format_dt(booking.created_at),
         "updated_at": _format_dt(booking.updated_at),
+        "guest": {
+            "full_name": guest_name,
+            "email": guest_email,
+            "phone": guest_phone,
+        },
     }
+    if booking.branch is not None:
+        data["branch"] = {
+            "id": booking.branch.id,
+            "name": booking.branch.name,
+            "code": booking.branch.code,
+            "city": booking.branch.city,
+        }
     if booking.room is not None:
         data["room"] = {
             "id": booking.room.id,
@@ -140,9 +206,9 @@ def serialize_booking(booking: Booking) -> dict:
     if booking.customer is not None:
         data["customer"] = {
             "id": booking.customer.id,
-            "full_name": booking.customer.full_name,
-            "email": booking.customer.email,
-            "phone": booking.customer.phone,
+            "full_name": guest_name or booking.customer.full_name,
+            "email": guest_email or booking.customer.email,
+            "phone": guest_phone or booking.customer.phone,
         }
     return data
 
@@ -175,8 +241,11 @@ def _load_authorized_booking(booking_id: int, user: User) -> tuple[Booking | Non
     booking = db.session.execute(
         db.select(Booking)
         .options(
+            selectinload(Booking.branch),
             selectinload(Booking.room).selectinload(Room.category),
             selectinload(Booking.customer),
+            selectinload(Booking.cancelled_by_user),
+            selectinload(Booking.payments),
         )
         .where(Booking.id == booking_id)
     ).scalar_one_or_none()
@@ -189,14 +258,28 @@ def _load_authorized_booking(booking_id: int, user: User) -> tuple[Booking | Non
     return booking, None
 
 
+OFFLINE_BOOKING_PAYMENT_METHODS = ("cash", "upi", "card", "bank_transfer", "wallet")
+
+
 @bookings_bp.route("", methods=["POST"])
 @authenticated_required
 def create_booking():
-    """Create a pending hourly or full-day booking with Room -> Booking row locking."""
+    """Create a pending or staff-confirmed hourly/full-day booking with optional offline payment."""
     current_user = get_current_user()
+    idempotency_key = None
+    if "Idempotency-Key" in request.headers:
+        idempotency_key, idem_err = validate_idempotency_key_header(
+            request.headers.get("Idempotency-Key")
+        )
+        if idem_err is not None:
+            return idem_err
+
     payload, err = get_json_body()
     if err is not None:
         return err
+
+    inline_guest_contact: tuple[str, str, str] | None = None
+    target_customer_id: int | None = None
 
     if current_user.role == "customer":
         supplied_user_id = payload.get("user_id")
@@ -212,36 +295,68 @@ def create_booking():
                 )
         target_customer_id = current_user.id
     elif current_user.role in ("owner", "branch_manager"):
-        target_user_id, uid_err = parse_int(
-            payload.get("user_id"),
-            "user_id",
-            required=True,
-            minimum=1,
-        )
-        if uid_err is not None:
-            return uid_err
-        target_customer = db.session.get(User, target_user_id)
-        if target_customer is None:
-            return json_error("user_not_found", "Target customer was not found.", 404)
-        if target_customer.role != "customer":
+        if payload.get("user_id") is not None:
+            target_user_id, uid_err = parse_int(
+                payload.get("user_id"),
+                "user_id",
+                required=True,
+                minimum=1,
+            )
+            if uid_err is not None:
+                return uid_err
+            target_customer = db.session.get(User, target_user_id)
+            if target_customer is None:
+                return json_error("user_not_found", "Target customer was not found.", 404)
+            if target_customer.role != "customer":
+                return json_error(
+                    "validation_error",
+                    "Bookings can only be created for customer accounts.",
+                    400,
+                )
+            if not target_customer.is_active:
+                return json_error(
+                    "user_inactive",
+                    "Target customer account is inactive.",
+                    400,
+                )
+            target_customer_id = target_customer.id
+        elif isinstance(payload.get("guest"), dict):
+            parsed_guest, g_err = validate_guest_contact(payload["guest"])
+            if g_err is not None:
+                return g_err
+            inline_guest_contact = parsed_guest
+        else:
             return json_error(
                 "validation_error",
-                "Bookings can only be created for customer accounts.",
+                "user_id is required when creating a booking.",
                 400,
             )
-        if not target_customer.is_active:
-            return json_error(
-                "user_inactive",
-                "Target customer account is inactive.",
-                400,
-            )
-        target_customer_id = target_customer.id
     else:
         return json_error("forbidden", "You do not have permission to create bookings.", 403)
 
-    room_id, room_err = parse_int(payload.get("room_id"), "room_id", required=True, minimum=1)
-    if room_err is not None:
-        return room_err
+    room_id: int | None = None
+    category_id: int | None = None
+    is_ac_filter: bool | None = None
+
+    if payload.get("room_id") is not None:
+        room_id, room_err = parse_int(payload.get("room_id"), "room_id", required=True, minimum=1)
+        if room_err is not None:
+            return room_err
+    elif current_user.role in ("owner", "branch_manager") and payload.get("category_id") is not None:
+        category_id, cat_err = parse_int(
+            payload.get("category_id"),
+            "category_id",
+            required=True,
+            minimum=1,
+        )
+        if cat_err is not None:
+            return cat_err
+        if "is_ac" in payload and payload.get("is_ac") is not None:
+            is_ac_filter, ac_err = parse_bool(payload.get("is_ac"), "is_ac", allow_null=False)
+            if ac_err is not None:
+                return ac_err
+    else:
+        return json_error("validation_error", "room_id is required.", 400)
 
     supplied_branch_id = None
     if payload.get("branch_id") is not None:
@@ -255,6 +370,15 @@ def create_booking():
             return b_err
         if current_user.role == "branch_manager" and supplied_branch_id != current_user.branch_id:
             return json_error("forbidden", "You do not have access to this branch.", 403)
+    elif category_id is not None:
+        if current_user.role == "branch_manager":
+            supplied_branch_id = current_user.branch_id
+        else:
+            return json_error(
+                "validation_error",
+                "branch_id is required when booking by category_id.",
+                400,
+            )
 
     booking_type, type_err = validate_booking_type(payload.get("booking_type"))
     if type_err is not None:
@@ -273,6 +397,73 @@ def create_booking():
             "Customers can only create online bookings.",
             403,
         )
+
+    confirm_immediately = False
+    if "confirm" in payload and payload.get("confirm") is not None:
+        if current_user.role not in ("owner", "branch_manager"):
+            return json_error(
+                "forbidden",
+                "Only authorized staff can confirm bookings on creation.",
+                403,
+            )
+        confirm_immediately, conf_err = parse_bool(payload.get("confirm"), "confirm", allow_null=False)
+        if conf_err is not None:
+            return conf_err
+
+    initial_payment_spec: dict | None = None
+    if "initial_payment" in payload and payload.get("initial_payment") is not None:
+        if current_user.role not in ("owner", "branch_manager"):
+            return json_error(
+                "forbidden",
+                "Only authorized staff can record initial offline payments.",
+                403,
+            )
+        if booking_source not in ("offline", "walk_in"):
+            return json_error(
+                "validation_error",
+                "initial_payment is only allowed for offline or walk_in bookings.",
+                400,
+            )
+        raw_ip = payload.get("initial_payment")
+        if not isinstance(raw_ip, dict):
+            return json_error("validation_error", "initial_payment must be a JSON object.", 400)
+        raw_amt = raw_ip.get("amount_paid", 0)
+        try:
+            parsed_amt = to_money_decimal(raw_amt)
+        except Exception:
+            return json_error("validation_error", "amount_paid must be a valid non-negative amount.", 400)
+        if parsed_amt < ZERO_MONEY:
+            return json_error("validation_error", "amount_paid cannot be negative.", 400)
+        if parsed_amt > ZERO_MONEY:
+            raw_method = raw_ip.get("payment_method")
+            cleaned_method = (
+                raw_method.strip().lower() if isinstance(raw_method, str) else ""
+            )
+            if cleaned_method not in OFFLINE_BOOKING_PAYMENT_METHODS:
+                return json_error(
+                    "validation_error",
+                    f"payment_method must be one of: {', '.join(OFFLINE_PAYMENT_METHODS)}.",
+                    400,
+                )
+            tx_ref = None
+            if raw_ip.get("transaction_reference") is not None:
+                if not isinstance(raw_ip.get("transaction_reference"), str):
+                    return json_error("validation_error", "transaction_reference must be a string.", 400)
+                tx_ref = raw_ip["transaction_reference"].strip() or None
+                if tx_ref and len(tx_ref) > 100:
+                    return json_error("validation_error", "transaction_reference max 100 characters.", 400)
+            notes = None
+            if raw_ip.get("notes") is not None:
+                if not isinstance(raw_ip.get("notes"), str):
+                    return json_error("validation_error", "initial_payment notes must be a string.", 400)
+                notes = raw_ip["notes"].strip()[:500] or None
+            initial_payment_spec = {
+                "amount": parsed_amt,
+                "payment_method": cleaned_method,
+                "transaction_reference": tx_ref,
+                "notes": notes,
+            }
+            confirm_immediately = True
 
     check_in_at, ci_err = parse_utc_datetime(payload.get("check_in_at"), "check_in_at")
     if ci_err is not None:
@@ -298,35 +489,171 @@ def create_booking():
     if sr_err is not None:
         return sr_err
 
-    created_booking, create_err = execute_locked_booking_creation(
-        room_id=room_id,
-        supplied_branch_id=supplied_branch_id,
-        require_branch_match=False,
-        booking_type=booking_type,
-        booking_source=booking_source,
-        check_in_at=check_in_at,
-        check_out_at=check_out_at,
-        guest_count=guest_count,
-        special_requests=special_requests,
-        status="pending",
-        resolve_customer_fn=lambda: (target_customer_id, None),
-        create_notification=True,
-        caller_branch_manager_branch_id=(
-            current_user.branch_id if current_user.role == "branch_manager" else None
-        ),
-        lock_room_fn=lock_room_for_update,
-    )
+    target_status = "confirmed" if confirm_immediately else "pending"
+
+    def _resolve_customer():
+        if target_customer_id is not None:
+            return target_customer_id, None
+        guest_u, resolve_err = resolve_or_create_guest_customer(
+            inline_guest_contact[0],
+            inline_guest_contact[1],
+            inline_guest_contact[2],
+            branch_id=supplied_branch_id,
+            room_id=room_id,
+        )
+        if resolve_err is not None:
+            return None, resolve_err
+        return guest_u.id, None
+
+    created_payment_holder: dict[str, Payment | None] = {"payment": None}
+
+    def _attach_initial_payment(booking: Booking, room: Room):
+        if initial_payment_spec is None:
+            return None
+        amt = initial_payment_spec["amount"]
+        total_dec = to_money_decimal(booking.total_amount)
+        if amt > total_dec:
+            return json_error(
+                "overpayment",
+                f"Initial payment {amt} exceeds booking total amount {total_dec}.",
+                409,
+            )
+        tx_ref = initial_payment_spec["transaction_reference"]
+        if tx_ref is not None:
+            existing_tx = db.session.execute(
+                db.select(Payment.id).where(Payment.transaction_reference == tx_ref)
+            ).scalar_one_or_none()
+            if existing_tx is not None:
+                return json_error(
+                    "duplicate_transaction_reference",
+                    "A payment with this transaction_reference already exists.",
+                    409,
+                )
+        pay = Payment(
+            booking_id=booking.id,
+            branch_id=booking.branch_id,
+            user_id=booking.user_id,
+            amount=amt,
+            currency=SUPPORTED_CURRENCY,
+            payment_method=initial_payment_spec["payment_method"],
+            status="completed",
+            transaction_reference=tx_ref,
+            paid_at=utcnow(),
+            notes=initial_payment_spec["notes"],
+            refunded_amount=ZERO_MONEY,
+        )
+        db.session.add(pay)
+        db.session.flush()
+        notify_payment_succeeded(booking, pay)
+        created_payment_holder["payment"] = pay
+        return None
+
+    request_hash = None
+    idempotency_meta: dict = {}
+    if idempotency_key is not None:
+        hash_contact = (
+            inline_guest_contact
+            if inline_guest_contact is not None
+            else ("staff-booking", f"user-{target_customer_id}@internal.local", f"+91{target_customer_id:010d}")
+        )
+        if category_id is not None:
+            request_hash = compute_public_category_booking_request_hash(
+                branch_id=supplied_branch_id,
+                category_id=category_id,
+                is_ac=is_ac_filter,
+                booking_type=booking_type,
+                booking_source=booking_source,
+                check_in_at=check_in_at,
+                check_out_at=check_out_at,
+                guest_count=guest_count,
+                special_requests=special_requests,
+                full_name=hash_contact[0],
+                email=hash_contact[1],
+                phone=hash_contact[2],
+            )
+        else:
+            request_hash = compute_public_booking_request_hash(
+                room_id=room_id,
+                branch_id=supplied_branch_id,
+                booking_type=booking_type,
+                booking_source=booking_source,
+                check_in_at=check_in_at,
+                check_out_at=check_out_at,
+                guest_count=guest_count,
+                special_requests=special_requests,
+                full_name=hash_contact[0],
+                email=hash_contact[1],
+                phone=hash_contact[2],
+            )
+
+    if category_id is not None:
+        created_booking, create_err = execute_locked_category_booking_creation(
+            branch_id=supplied_branch_id,
+            category_id=category_id,
+            is_ac=is_ac_filter,
+            booking_type=booking_type,
+            booking_source=booking_source,
+            check_in_at=check_in_at,
+            check_out_at=check_out_at,
+            guest_count=guest_count,
+            special_requests=special_requests,
+            status=target_status,
+            resolve_customer_fn=_resolve_customer,
+            guest_snapshot=inline_guest_contact,
+            create_notification=True,
+            lock_room_fn=lock_room_for_update,
+            idempotency_key=idempotency_key,
+            request_hash=request_hash,
+            idempotency_meta=idempotency_meta,
+            post_flush_fn=_attach_initial_payment if initial_payment_spec else None,
+        )
+    else:
+        created_booking, create_err = execute_locked_booking_creation(
+            room_id=room_id,
+            supplied_branch_id=supplied_branch_id,
+            require_branch_match=False,
+            booking_type=booking_type,
+            booking_source=booking_source,
+            check_in_at=check_in_at,
+            check_out_at=check_out_at,
+            guest_count=guest_count,
+            special_requests=special_requests,
+            status=target_status,
+            resolve_customer_fn=_resolve_customer,
+            guest_snapshot=inline_guest_contact,
+            create_notification=True,
+            caller_branch_manager_branch_id=(
+                current_user.branch_id if current_user.role == "branch_manager" else None
+            ),
+            lock_room_fn=lock_room_for_update,
+            idempotency_key=idempotency_key,
+            request_hash=request_hash,
+            idempotency_meta=idempotency_meta,
+            post_flush_fn=_attach_initial_payment if initial_payment_spec else None,
+        )
     if create_err is not None:
         return create_err
 
+    is_replay = bool(idempotency_meta.get("idempotent_replay", False))
+    created_payment = created_payment_holder.get("payment")
+    if created_payment is None and created_booking.payments:
+        completed_payments = [p for p in created_booking.payments if p.status == "completed"]
+        if completed_payments:
+            created_payment = completed_payments[-1]
+
+    response_payload = {
+        "message": "Booking created successfully.",
+        "booking": serialize_booking(created_booking),
+        "idempotent_replay": is_replay,
+    }
+    if created_payment is not None:
+        from app.routes.payments import serialize_payment
+
+        response_payload["payment"] = serialize_payment(created_payment)
+
     return (
-        jsonify(
-            {
-                "message": "Booking created successfully.",
-                "booking": serialize_booking(created_booking),
-            }
-        ),
-        201,
+        jsonify(response_payload),
+        200 if is_replay else 201,
     )
 
 
@@ -367,8 +694,11 @@ def _query_bookings_for_user(
     stmt = (
         db.select(Booking)
         .options(
+            selectinload(Booking.branch),
             selectinload(Booking.room).selectinload(Room.category),
             selectinload(Booking.customer),
+            selectinload(Booking.cancelled_by_user),
+            selectinload(Booking.payments),
         )
         .order_by(Booking.check_in_at.desc(), Booking.id.desc())
     )
@@ -464,6 +794,21 @@ def _query_bookings_for_user(
             return None, None, status_err
         stmt = stmt.where(Booking.status == status_filter)
 
+    raw_initiator = request.args.get("cancellation_initiator")
+    if raw_initiator is not None and raw_initiator.strip() != "":
+        cleaned_initiator = raw_initiator.strip().lower()
+        if cleaned_initiator not in CANCELLATION_INITIATORS:
+            return (
+                None,
+                None,
+                json_error(
+                    "validation_error",
+                    f"cancellation_initiator must be one of: {', '.join(CANCELLATION_INITIATORS)}.",
+                    400,
+                ),
+            )
+        stmt = stmt.where(Booking.cancellation_initiator == cleaned_initiator)
+
     raw_type = request.args.get("booking_type")
     if raw_type is not None and raw_type != "":
         type_filter, type_err = validate_booking_type(raw_type)
@@ -527,6 +872,17 @@ def _query_bookings_for_user(
     if co_range_err is not None:
         return None, None, co_range_err
 
+    stmt, cancelled_range_err = _apply_date_range_filter(
+        stmt,
+        Booking.cancelled_at,
+        request.args.get("cancelled_from"),
+        request.args.get("cancelled_to"),
+        "cancelled_from",
+        "cancelled_to",
+    )
+    if cancelled_range_err is not None:
+        return None, None, cancelled_range_err
+
     page, limit, page_err = parse_pagination_params(default_limit=50, max_limit=100)
     if page_err is not None:
         return None, None, page_err
@@ -540,6 +896,8 @@ def _query_bookings_for_user(
 def list_bookings():
     """List bookings scoped by caller role and optional filters."""
     current_user = get_current_user()
+    if current_user.role in ("owner", "branch_manager"):
+        sweep_expired_unpaid_bookings_safely()
     bookings, pagination, err = _query_bookings_for_user(current_user)
     if err is not None:
         return err
@@ -562,6 +920,8 @@ def list_booking_history():
     limit_err = enforce_operations_read_rate_limit("booking_history", user_id=current_user.id)
     if limit_err is not None:
         return limit_err
+    if current_user.role in ("owner", "branch_manager"):
+        sweep_expired_unpaid_bookings_safely()
     bookings, pagination, err = _query_bookings_for_user(
         current_user,
         allowed_statuses=HISTORY_BOOKING_STATUSES,
@@ -585,6 +945,8 @@ def list_booking_history():
 def get_booking(booking_id: int):
     """Fetch a single booking if authorized."""
     current_user = get_current_user()
+    if current_user.role in ("owner", "branch_manager"):
+        sweep_expired_unpaid_bookings_safely()
     booking, err = _load_authorized_booking(booking_id, current_user)
     if err is not None:
         return err
@@ -1044,21 +1406,40 @@ def cancel_booking(booking_id: int):
             return json_error("validation_error", "cancellation_reason must be a string.", 400)
         reason = raw_reason.strip() if isinstance(raw_reason, str) and raw_reason.strip() else None
 
+    actor_initiator = (
+        "owner"
+        if current_user.role == "owner"
+        else "manager"
+        if current_user.role == "branch_manager"
+        else "customer"
+    )
+    actor_source = (
+        "owner_dashboard"
+        if current_user.role == "owner"
+        else "manager_dashboard"
+        if current_user.role == "branch_manager"
+        else "customer_portal"
+    )
+
     booking, cancel_err = execute_locked_booking_cancellation(
         booking_id=booking_id,
         room_id=initial_booking.room_id,
         cancellation_reason=reason,
+        cancelled_by_user_id=current_user.id,
+        cancellation_initiator=actor_initiator,
+        cancellation_source=actor_source,
         authorize_fn=lambda b: _can_access_booking(b, current_user),
         block_if_paid=False,
     )
     if cancel_err is not None:
         return cancel_err
 
+    refreshed_booking, _ = _load_authorized_booking(booking.id, current_user)
     return (
         jsonify(
             {
                 "message": "Booking cancelled successfully.",
-                "booking": serialize_booking(booking),
+                "booking": serialize_booking(refreshed_booking or booking),
             }
         ),
         200,

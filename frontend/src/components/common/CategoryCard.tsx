@@ -1,4 +1,4 @@
-import { ArrowRight, CheckCircle2, Clock, MapPin, Snowflake, Users, Wind, XCircle } from "lucide-react";
+import { ArrowRight, Clock, MapPin, Snowflake, Users, Wind } from "lucide-react";
 import type { BookingType, PublicCategoryOption } from "../../types/api";
 import {
   getConfiguredCategoryRateForBookingType,
@@ -6,7 +6,7 @@ import {
 } from "../../utils/availability";
 import { formatInr } from "../../utils/format";
 import { buildCategoryDetailsUrl } from "../../utils/guestBooking";
-import { getCategoryRoomMedia } from "../../utils/hotelMedia";
+import { useHotelMedia } from "../../context/MediaContext";
 import { Button, ButtonLink } from "./Button";
 import { Card, CardBody } from "./Card";
 
@@ -52,15 +52,11 @@ export function CategoryCard({
       : {}),
   });
 
-  const availBadgeLabel =
-    option.available_rooms_count > 0
-      ? `${option.available_rooms_count} room${option.available_rooms_count === 1 ? "" : "s"} available`
-      : "0 rooms available";
-
   const canBookNow =
     hasConfiguredPrice &&
     (!availabilityChecked ? option.available_rooms_count > 0 : option.is_bookable);
-  const roomMedia = getCategoryRoomMedia(option.is_ac, branch);
+  const { resolveCategoryPhoto } = useHotelMedia();
+  const roomMedia = resolveCategoryPhoto(option.is_ac, branch);
 
   return (
     <Card interactive>
@@ -89,16 +85,6 @@ export function CategoryCard({
                 </span>
               ) : null}
             </div>
-            <span
-              className={`badge ${option.available_rooms_count > 0 && hasConfiguredPrice ? "badge-success" : "badge-warning"}`}
-            >
-              {option.available_rooms_count > 0 && hasConfiguredPrice ? (
-                <CheckCircle2 size={12} aria-hidden="true" />
-              ) : (
-                <XCircle size={12} aria-hidden="true" />
-              )}
-              {availBadgeLabel}
-            </span>
           </div>
           <h3>
             {option.name}
@@ -116,8 +102,6 @@ export function CategoryCard({
             </span>
           </div>
         ) : null}
-
-        {option.description ? <p className="room-card-desc">{option.description}</p> : null}
 
         {visibleAmenities.length > 0 ? (
           <div className="amenities-list" aria-label="Included category amenities">
@@ -147,15 +131,15 @@ export function CategoryCard({
           <div className="pricing-tile">
             <div className="field-label">Duration Packages</div>
             <div className="amenities-list" style={{ marginTop: "6px" }}>
-              {packages.slice(0, 4).map((pkg) => (
+              {packages.slice(0, 6).map((pkg) => (
                 <span key={pkg.id} className="amenity-chip">
                   {pkg.duration_hours}h · {formatInr(pkg.package_price)}
                   {pkg.is_special && pkg.special_name ? ` (${pkg.special_name})` : ""}
                 </span>
               ))}
-              {packages.length > 4 ? (
+              {packages.length > 6 ? (
                 <span className="amenity-chip amenity-chip-more">
-                  +{packages.length - 4} more
+                  +{packages.length - 6} more
                 </span>
               ) : null}
             </div>
@@ -264,11 +248,11 @@ export function CategoryCard({
           {canBookNow ? (
             <ButtonLink
               to={targetUrl}
-              variant="primary"
+              variant="gold"
               size="sm"
-              aria-label={`Select ${option.name}${option.ac_label ? ` ${option.ac_label}` : ""}`}
+              aria-label={`Book Now: ${option.name}${option.ac_label ? ` ${option.ac_label}` : ""}`}
             >
-              Select Category
+              Book Now
               <ArrowRight size={15} aria-hidden="true" />
             </ButtonLink>
           ) : (

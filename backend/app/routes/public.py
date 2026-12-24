@@ -2,11 +2,13 @@ from datetime import timedelta, timezone
 from decimal import Decimal
 
 from flask import Blueprint, current_app, jsonify, request
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import selectinload
 
 import app.services.availability as avail_svc
 from app.auth.guest_tokens import create_guest_booking_token, verify_guest_booking_token
+from app.auth.validators import parse_and_normalize_phone, validate_email
 from app.extensions import db
 from app.models import (
     MAX_FEEDBACK_COMMENT_LENGTH,
@@ -39,6 +41,7 @@ from app.services.availability import (
     is_room_operationally_bookable,
     parse_utc_datetime,
     resolve_public_room_availability_pricing,
+    sanitize_public_category_description,
     validate_booking_type,
 )
 from app.services.booking_service import (
@@ -49,8 +52,10 @@ from app.services.booking_service import (
     execute_locked_booking_creation,
     execute_locked_category_booking_creation,
     parse_public_booking_schedule,
+    resolve_booking_cancellation_audit,
     resolve_or_create_guest_customer,
     resolve_public_booking_idempotency_replay,
+    sweep_expired_unpaid_bookings_safely,
     validate_guest_contact,
     validate_guest_contact_with_raw,
     validate_idempotency_key_header,
@@ -94,6 +99,8 @@ def _serialize_public_branch(branch: Branch) -> dict:
         "whatsapp": branch.whatsapp,
         "email": branch.email,
         "google_maps_url": branch.google_maps_url,
+        "latitude": float(branch.latitude) if branch.latitude is not None else None,
+        "longitude": float(branch.longitude) if branch.longitude is not None else None,
     }
 
 
@@ -125,7 +132,7 @@ def _serialize_public_room(room: Room) -> dict:
         data["category"] = {
             "id": room.category.id,
             "name": room.category.name,
-            "description": room.category.description,
+            "description": sanitize_public_category_description(room.category.description),
             "max_occupancy": room.category.max_occupancy,
             "min_booking_hours": room.category.min_booking_hours,
             "base_hourly_rate": to_optional_money_float(room.category.base_hourly_rate),
@@ -285,6 +292,9 @@ def list_public_categories():
     if err is not None:
         return err
 
+    if has_window_query:
+        sweep_expired_unpaid_bookings_safely()
+
     category_id, cat_err = parse_int(
         request.args.get("category_id"),
         "category_id",
@@ -355,6 +365,9 @@ def get_public_category(category_id: int):
     if err is not None:
         return err
 
+    if has_window_query:
+        sweep_expired_unpaid_bookings_safely()
+
     variants, opt_err = find_public_category_options(
         branch_id=category.branch_id,
         category_id=category.id,
@@ -374,7 +387,7 @@ def get_public_category(category_id: int):
                     "id": category.id,
                     "branch_id": category.branch_id,
                     "name": category.name,
-                    "description": category.description,
+                    "description": sanitize_public_category_description(category.description),
                     "max_occupancy": category.max_occupancy,
                     "min_booking_hours": category.min_booking_hours,
                     "base_hourly_rate": to_optional_money_float(category.base_hourly_rate),
@@ -519,6 +532,8 @@ def get_public_availability():
             400,
         )
 
+    sweep_expired_unpaid_bookings_safely()
+
     past_err = validate_public_check_in_not_past(check_in_at)
     if past_err is not None:
         return past_err
@@ -657,6 +672,7 @@ def _serialize_guest_booking(booking: Booking) -> dict:
     guest_email = booking.guest_email or (booking.customer.email if booking.customer else None)
     guest_phone = booking.guest_phone or (booking.customer.phone if booking.customer else None)
 
+    audit = resolve_booking_cancellation_audit(booking)
     data = {
         "id": booking.id,
         "booking_reference": booking.booking_reference,
@@ -689,7 +705,11 @@ def _serialize_guest_booking(booking: Booking) -> dict:
         "refunded_amount": float(refunded_amount),
         "outstanding_balance": float(outstanding_balance),
         "special_requests": booking.special_requests,
-        "cancellation_reason": booking.cancellation_reason,
+        "cancellation_reason": audit["cancellation_reason"],
+        "cancelled_at": audit["cancelled_at"],
+        "cancelled_at_ist": audit["cancelled_at_ist"],
+        "cancellation_initiator": audit["initiated_by"],
+        "cancellation_source": audit["cancellation_source"],
         "created_at": _format_guest_dt(booking.created_at),
         "updated_at": _format_guest_dt(booking.updated_at),
         "guest": {
@@ -1145,6 +1165,8 @@ def create_public_guest_booking():
     if contact_limit_err is not None:
         return contact_limit_err
 
+    sweep_expired_unpaid_bookings_safely()
+
     def _resolve_guest_id():
         guest_user, g_err = resolve_or_create_guest_customer(
             full_name,
@@ -1228,6 +1250,8 @@ def get_public_guest_booking(booking_reference: str):
     if ip_limit_err is not None:
         return ip_limit_err
 
+    sweep_expired_unpaid_bookings_safely()
+
     booking, claims, err = _load_authorized_guest_booking(booking_reference)
     if err is not None:
         return err
@@ -1239,6 +1263,98 @@ def get_public_guest_booking(booking_reference: str):
         return ref_limit_err
 
     return jsonify({"booking": _serialize_guest_booking(booking)}), 200
+
+
+@public_bp.route("/bookings/retrieve", methods=["POST"])
+def retrieve_public_guest_booking():
+    """Verify booking reference + guest email + phone together before issuing a scoped guest token."""
+    ip_limit_err = _enforce_public_guest_read_rate_limit()
+    if ip_limit_err is not None:
+        return ip_limit_err
+
+    payload, err = get_json_body()
+    if err is not None:
+        return err
+
+    raw_ref = payload.get("booking_reference")
+    if not isinstance(raw_ref, str) or not raw_ref.strip():
+        return json_error("validation_error", "booking_reference is required.", 400)
+    normalized_ref = raw_ref.strip().upper()
+    if len(normalized_ref) > 40:
+        return json_error("validation_error", "booking_reference is invalid.", 400)
+
+    ref_limit_err = _enforce_public_guest_read_rate_limit(booking_reference=normalized_ref)
+    if ref_limit_err is not None:
+        return ref_limit_err
+
+    email, email_err = validate_email(payload.get("email"))
+    if email_err is not None:
+        return json_error("validation_error", email_err, 400)
+
+    canonical_phone, phone_err = parse_and_normalize_phone(
+        payload.get("phone"),
+        phone_country=payload.get("phone_country"),
+        required=True,
+    )
+    if phone_err is not None or canonical_phone is None:
+        return json_error(
+            "validation_error",
+            phone_err or "Please provide a valid phone number.",
+            400,
+        )
+
+    booking = db.session.execute(
+        db.select(Booking)
+        .options(
+            selectinload(Booking.room).selectinload(Room.category),
+            selectinload(Booking.branch),
+            selectinload(Booking.customer),
+            selectinload(Booking.payments),
+        )
+        .where(func.upper(Booking.booking_reference) == normalized_ref)
+    ).scalar_one_or_none()
+
+    not_found_msg = (
+        "No reservation matched the provided booking reference, email address, and phone number."
+    )
+    if booking is None:
+        return json_error("not_found", not_found_msg, 404)
+
+    stored_emails = {
+        val.strip().lower()
+        for val in (
+            booking.guest_email,
+            booking.customer.email if booking.customer is not None else None,
+        )
+        if isinstance(val, str) and val.strip()
+    }
+    stored_phones: set[str] = set()
+    for raw_p in (
+        booking.guest_phone,
+        booking.customer.phone_e164 if booking.customer is not None else None,
+        booking.customer.phone if booking.customer is not None else None,
+    ):
+        if isinstance(raw_p, str) and raw_p.strip():
+            norm_p, norm_err = parse_and_normalize_phone(raw_p, required=False)
+            if norm_err is None and norm_p:
+                stored_phones.add(norm_p)
+            else:
+                stored_phones.add(raw_p.strip())
+
+    if email.lower() not in stored_emails or canonical_phone not in stored_phones:
+        return json_error("not_found", not_found_msg, 404)
+
+    guest_token, expires_at = create_guest_booking_token(booking)
+    return (
+        jsonify(
+            {
+                "booking": _serialize_guest_booking(booking),
+                "guest_token": guest_token,
+                "guest_token_expires_at": expires_at.isoformat(),
+            }
+        ),
+        200,
+    )
 
 
 @public_bp.route("/bookings/<string:booking_reference>/cancel", methods=["PATCH"])
@@ -1272,6 +1388,9 @@ def cancel_public_guest_booking(booking_reference: str):
         booking_id=initial_booking.id,
         room_id=initial_booking.room_id,
         cancellation_reason=reason,
+        cancelled_by_user_id=initial_booking.user_id,
+        cancellation_initiator="customer",
+        cancellation_source="guest_self_service",
         authorize_fn=lambda b: (
             b.id == claims["booking_id"] and b.booking_reference == claims["booking_reference"]
         ),

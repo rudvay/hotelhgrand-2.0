@@ -82,6 +82,18 @@ const { StaffManagerDetailModalView } = await import(
 const { NotificationsPanel } = await import(
   "../src/components/operations/NotificationsPanel.tsx"
 );
+const { BookingInspectModal } = await import(
+  "../src/components/operations/BookingInspectModal.tsx"
+);
+const { RoomStatusStrip } = await import(
+  "../src/components/operations/RoomStatusStrip.tsx"
+);
+const { RoomStatusActionsPanel } = await import(
+  "../src/components/operations/RoomStatusActionsPanel.tsx"
+);
+const { countReservedAvailableRooms, summarizeRoomOperationalStatuses } = await import(
+  "../src/utils/operations.ts"
+);
 const { STAFF_ROLES } = await import("../src/utils/access.ts");
 
 test("ProtectedRoute forces password change panel when must_change_password is true", () => {
@@ -201,4 +213,173 @@ test("Routes for /manage/finance and /manage/team exist in App.tsx and Layout.ts
   assert.match(appSrc, /path="\/manage\/team"/);
   assert.match(layoutSrc, /to:\s*"\/manage\/finance"/);
   assert.match(layoutSrc, /to:\s*"\/manage\/team"/);
+});
+
+test("NotificationsPanel renders inspect error alert and opening button state cleanly", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(NotificationsPanel, {
+      notifications: [
+        {
+          id: 9,
+          branch_id: 1,
+          booking_id: 9,
+          room_id: 161,
+          payment_id: null,
+          event_key: "guest_booking_confirmed:9",
+          notification_type: "guest_booking_confirmed",
+          title: "New Online Booking Confirmed - Room 101",
+          message: "Online hourly booking HGR-30BFBA7A05C5 confirmed for Room 101.",
+          is_read: false,
+          read_at: null,
+          read_by_user_id: null,
+          created_at: "2026-12-16T10:00:00Z",
+          updated_at: "2026-12-16T10:00:00Z",
+          booking: {
+            id: 9,
+            booking_reference: "HGR-30BFBA7A05C5",
+            status: "confirmed",
+            booking_type: "hourly",
+            booking_source: "online",
+            check_in_at: "2026-12-21T11:51:00Z",
+            check_out_at: "2026-12-21T13:51:00Z",
+            room_number: "101",
+          },
+        },
+      ],
+      unreadCount: 1,
+      unreadOnly: false,
+      inspectingBookingId: 9,
+      inspectError: "You do not have access to this booking.",
+      onDismissInspectError: () => undefined,
+      onToggleUnreadOnly: () => undefined,
+      onRefresh: () => undefined,
+      onMarkRead: () => undefined,
+      onInspectBooking: () => undefined,
+    })
+  );
+
+  assert.match(html, /You do not have access to this booking\./);
+  assert.match(html, /Opening\.\.\./);
+  assert.match(html, /HGR-30BFBA7A05C5/);
+});
+
+test("BookingInspectModal renders guest, branch, room, duration, booking status, and payment status", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(BookingInspectModal, {
+      isOpen: true,
+      booking: {
+        id: 9,
+        booking_reference: "HGR-30BFBA7A05C5",
+        branch_id: 1,
+        room_id: 161,
+        user_id: 14,
+        booking_type: "hourly",
+        booking_source: "online",
+        status: "confirmed",
+        check_in_at: "2026-12-21T11:51:00Z",
+        check_out_at: "2026-12-21T13:51:00Z",
+        actual_check_in_at: null,
+        actual_check_out_at: null,
+        guest_count: 1,
+        duration_units: 2,
+        unit_rate: 349.5,
+        total_amount: 699,
+        payment_status: "unpaid",
+        paid_amount: 0,
+        refunded_amount: 0,
+        outstanding_balance: 699,
+        special_requests: null,
+        cancellation_reason: null,
+        created_at: "2026-12-16T10:00:00Z",
+        updated_at: "2026-12-16T10:00:00Z",
+        branch: { id: 1, name: "Hastinapuram", code: "HGR-HYD-01", city: "Hyderabad" },
+        room: {
+          id: 161,
+          room_number: "101",
+          floor: 1,
+          status: "available",
+          is_ac: true,
+          category_id: 1,
+          category_name: "Standard AC",
+        },
+        guest: {
+          full_name: "Keerthana",
+          email: "keerthana@example.com",
+          phone: "+919876543210",
+        },
+      },
+      onClose: () => undefined,
+      onJumpToLifecycle: () => undefined,
+    })
+  );
+
+  assert.match(html, /HGR-30BFBA7A05C5/);
+  assert.match(html, /Keerthana/);
+  assert.match(html, /\+919876543210/);
+  assert.match(html, /keerthana@example\.com/);
+  assert.match(html, /Hastinapuram \(HGR-HYD-01\)/);
+  assert.match(html, /Room 101 · Standard AC/);
+  assert.match(html, /2 hrs/);
+  assert.match(html, /Confirmed/);
+  assert.match(html, /Payment: Unpaid/);
+  assert.match(html, /Manage in Lifecycle/);
+});
+
+test("RoomStatusStrip and RoomStatusActionsPanel show reserved future slots without marking occupied", () => {
+  const rooms = [
+    {
+      id: 161,
+      branch_id: 1,
+      category_id: 1,
+      room_number: "101",
+      floor: 1,
+      status: "available" as const,
+      is_active: true,
+      is_ac: true,
+      is_reserved: true,
+      reserved_bookings_count: 1,
+      next_confirmed_booking: {
+        id: 9,
+        booking_reference: "HGR-30BFBA7A05C5",
+        status: "confirmed",
+        check_in_at: "2026-12-21T11:51:00Z",
+        check_out_at: "2026-12-21T13:51:00Z",
+      },
+      active_checked_in_booking: null,
+      amenities: [],
+      hourly_rate: null,
+      full_day_rate: null,
+      min_booking_hours: null,
+      max_occupancy: null,
+      effective_hourly_rate: 699,
+      effective_full_day_rate: 1799,
+      effective_min_booking_hours: 2,
+      effective_max_occupancy: 4,
+      notes: null,
+      created_at: null,
+      updated_at: null,
+    },
+  ];
+  const summary = summarizeRoomOperationalStatuses(rooms);
+  const reservedCount = countReservedAvailableRooms(rooms);
+  assert.equal(reservedCount, 1);
+
+  const stripHtml = renderToStaticMarkup(
+    React.createElement(RoomStatusStrip, {
+      summary,
+      reservedRooms: reservedCount,
+    })
+  );
+  assert.match(stripHtml, /1 reserved future slot/);
+  assert.match(stripHtml, /ops-status-tile-available[\s\S]*?>1</);
+  assert.match(stripHtml, /ops-status-tile-occupied[\s\S]*?>0</);
+
+  const panelHtml = renderToStaticMarkup(
+    React.createElement(RoomStatusActionsPanel, {
+      rooms,
+      onUpdateStatus: () => undefined,
+    })
+  );
+  assert.match(panelHtml, /Reserved Slot/);
+  assert.match(panelHtml, /HGR-30BFBA7A05C5/);
 });

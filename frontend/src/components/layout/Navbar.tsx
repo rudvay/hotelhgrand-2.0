@@ -2,9 +2,9 @@ import { ArrowRight, LogOut, Menu, Moon, Sun, X } from "lucide-react";
 import { useState } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
+import { useHotelMedia } from "../../context/MediaContext";
 import { useTheme, type ThemeMode } from "../../context/ThemeContext";
 import type { AuthUser } from "../../types/api";
-import { HOTEL_BRAND_ASSETS } from "../../utils/hotelMedia";
 import { Button, ButtonLink } from "../common/Button";
 
 export const PUBLIC_NAV_ITEMS = [
@@ -16,6 +16,7 @@ export const PUBLIC_NAV_ITEMS = [
 export const PUBLIC_HEADER_NAV_ITEMS = [
   { to: "/", label: "Home", ariaLabel: "Home", end: true },
   { to: "/#about", label: "About", ariaLabel: "About", end: false },
+  { to: "/branches", label: "Branches", ariaLabel: "Branches and Locations", end: false },
   { to: "/categories", label: "Rooms", ariaLabel: "Rooms — Room Categories", end: false },
   { to: "/#facilities", label: "Facilities", ariaLabel: "Facilities", end: false },
   { to: "/#gallery", label: "Gallery", ariaLabel: "Gallery", end: false },
@@ -25,6 +26,7 @@ export const PUBLIC_HEADER_NAV_ITEMS = [
 export const STAFF_NAV_ITEMS = [
   { to: "/manage/operations", label: "Operations", end: false },
   { to: "/manage/rooms", label: "Manage Rooms", end: false },
+  { to: "/manage/media", label: "Photos & Gallery", end: false },
 ];
 
 export const OWNER_NAV_ITEMS = [
@@ -33,6 +35,15 @@ export const OWNER_NAV_ITEMS = [
   { to: "/manage/expenses", label: "Expense Management", end: false },
   { to: "/manage/settings", label: "Account Settings", end: false },
 ];
+
+export const OWNER_FINANCE_NAV_ITEMS = [
+  { to: "/manage/expenses?view=overview", label: "Financial Overview", view: "overview" },
+  { to: "/manage/expenses?view=expenses", label: "Expense Management", view: "expenses" },
+  { to: "/manage/expenses?view=branches", label: "Branch Expenses", view: "branches" },
+  { to: "/manage/expenses?view=company", label: "Company Expenses", view: "company" },
+  { to: "/manage/expenses?view=analytics", label: "Expense Analytics", view: "analytics" },
+  { to: "/manage/expenses?view=reports", label: "Financial Reports", view: "reports" },
+] as const;
 
 export function getNavItemsForRole(isStaff: boolean, isOwner = false) {
   if (!isStaff) {
@@ -66,6 +77,7 @@ export function NavbarView({
   onCloseMobile,
   onLogout,
 }: NavbarViewProps) {
+  const { logoUrl } = useHotelMedia();
   const resolvedIsOwner = isOwner ?? user?.role === "owner";
   const staffNavItems = getNavItemsForRole(isStaff, resolvedIsOwner);
   const linkClass = ({ isActive }: { isActive: boolean }) =>
@@ -77,7 +89,7 @@ export function NavbarView({
         <Link to="/" className="brand-mark" onClick={onCloseMobile}>
           <span className="brand-crest">
             <img
-              src={HOTEL_BRAND_ASSETS.logo}
+              src={logoUrl}
               alt="HotelHGrand logo"
               className="brand-crest-img"
             />
@@ -120,16 +132,27 @@ export function NavbarView({
 
         <div className="header-actions">
           {!isStaff ? (
-            <ButtonLink
-              to="/categories"
-              variant="primary"
-              size="sm"
-              className="header-cta-desktop pill-cta-animated"
-              onClick={onCloseMobile}
-            >
-              Book Now
-              <ArrowRight size={14} aria-hidden="true" />
-            </ButtonLink>
+            <>
+              <ButtonLink
+                to="/categories"
+                variant="gold"
+                size="sm"
+                className="header-cta-desktop pill-cta-animated"
+                onClick={onCloseMobile}
+              >
+                Book Now
+                <ArrowRight size={14} aria-hidden="true" />
+              </ButtonLink>
+              <ButtonLink
+                to="/categories"
+                variant="gold"
+                size="sm"
+                className="header-cta-mobile"
+                onClick={onCloseMobile}
+              >
+                Book Now
+              </ButtonLink>
+            </>
           ) : null}
 
           {user && isStaff ? (
@@ -146,15 +169,17 @@ export function NavbarView({
             </div>
           ) : null}
 
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={onToggleTheme}
-            aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
-            title={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
-          >
-            {theme === "light" ? <Moon size={18} aria-hidden="true" /> : <Sun size={18} aria-hidden="true" />}
-          </button>
+          {isStaff ? (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onToggleTheme}
+              aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+              title={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+            >
+              {theme === "light" ? <Moon size={18} aria-hidden="true" /> : <Sun size={18} aria-hidden="true" />}
+            </button>
+          ) : null}
 
           <button
             type="button"
@@ -168,6 +193,21 @@ export function NavbarView({
           </button>
         </div>
       </div>
+
+      {isStaff && resolvedIsOwner ? (
+        <div className="owner-finance-subnav-wrap">
+          <nav className="container owner-finance-subnav" aria-label="Owner Finance Navigation">
+            <span className="owner-finance-subnav-label">FINANCE</span>
+            <div className="owner-finance-subnav-links">
+              {OWNER_FINANCE_NAV_ITEMS.map((item) => (
+                <Link key={item.view} to={item.to} className="owner-finance-subnav-link">
+                  {item.label}
+                </Link>
+              ))}
+            </div>
+          </nav>
+        </div>
+      ) : null}
 
       {mobileOpen ? (
         <nav id="mobile-navigation" className="mobile-nav-panel" aria-label="Mobile">
@@ -207,17 +247,35 @@ export function NavbarView({
                   {item.label}
                 </NavLink>
               ))}
+          {isStaff && resolvedIsOwner ? (
+            <div className="mobile-finance-nav-group" role="region" aria-label="Owner Finance Navigation">
+              <span className="owner-finance-subnav-label">FINANCE</span>
+              {OWNER_FINANCE_NAV_ITEMS.map((item) => (
+                <Link key={item.view} to={item.to} className="nav-link" onClick={onCloseMobile}>
+                  {item.label}
+                </Link>
+              ))}
+            </div>
+          ) : null}
           {!isStaff ? (
-            <div className="mobile-nav-auth-row">
+            <div className="mobile-nav-auth-row" style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
               <ButtonLink
                 to="/categories"
-                variant="primary"
+                variant="gold"
                 size="sm"
                 className="pill-cta-animated"
                 onClick={onCloseMobile}
               >
                 Book Now
                 <ArrowRight size={14} aria-hidden="true" />
+              </ButtonLink>
+              <ButtonLink
+                to="/bookings/lookup"
+                variant="secondary"
+                size="sm"
+                onClick={onCloseMobile}
+              >
+                Retrieve Booking
               </ButtonLink>
             </div>
           ) : null}

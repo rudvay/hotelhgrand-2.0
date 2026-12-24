@@ -25,17 +25,22 @@ import {
   canMarkNoShowBooking,
   formatBookingDateTime,
   formatBookingDuration,
+  getBookingOverallPaymentStatusBadgeClass,
+  getBookingOverallPaymentStatusLabel,
   getBookingSourceLabel,
   getBookingStatusBadgeClass,
   getBookingStatusLabel,
   getBookingTypeLabel,
   getCancelBookingBlockReason,
+  getCancellationInitiatorLabel,
+  getCancellationSourceLabel,
   getCheckInBlockReason,
   getCheckOutBlockReason,
   getConfirmBookingBlockReason,
   getEditBookingBlockReason,
   getMarkNoShowBlockReason,
   getRoomStatusLabel,
+  resolveEffectiveCancellationInitiator,
 } from "../../utils/operations.ts";
 import { Button } from "../common/Button.tsx";
 import { EmptyState } from "../common/StateFeedback.tsx";
@@ -134,13 +139,20 @@ function getBookingTypeBadgeClass(bookingType: BookingType | string | null | und
 }
 
 function formatCustomerLabel(booking: StaffBooking): string {
-  const fullName = booking.customer?.full_name?.trim();
+  const fullName = booking.guest?.full_name?.trim() || booking.customer?.full_name?.trim();
   return fullName || `Customer #${booking.user_id}`;
 }
 
 function formatRoomLabel(booking: StaffBooking): string {
   const roomNumber = booking.room?.room_number?.trim();
   return roomNumber ? `Room ${roomNumber}` : `Room #${booking.room_id}`;
+}
+
+function formatBranchLabel(booking: StaffBooking): string {
+  if (booking.branch) {
+    return `${booking.branch.name} (${booking.branch.code})`;
+  }
+  return `Branch #${booking.branch_id}`;
 }
 
 interface ActionDialogMeta {
@@ -266,7 +278,11 @@ export function BookingLifecycleActionsView({
     booking && pendingAction ? getActionDialogMeta(pendingAction, booking) : null;
 
   return (
-    <section className="ops-section-card" aria-labelledby={headingId}>
+    <section
+      id="ops-booking-lifecycle"
+      className="ops-section-card"
+      aria-labelledby={headingId}
+    >
       <div className="ops-section-header">
         <div className="ops-section-title-group">
           <span className="eyebrow">Front-Desk Lifecycle</span>
@@ -372,14 +388,20 @@ export function BookingLifecycleActionsView({
                     </th>
                     <td>
                       <div className="ops-cell-primary">{formatCustomerLabel(booking)}</div>
-                      {booking.customer?.phone || booking.customer?.email ? (
+                      {booking.guest?.phone || booking.customer?.phone ? (
                         <div className="ops-cell-secondary">
-                          {booking.customer?.phone || booking.customer?.email}
+                          {booking.guest?.phone || booking.customer?.phone}
+                        </div>
+                      ) : null}
+                      {booking.guest?.email || booking.customer?.email ? (
+                        <div className="ops-cell-secondary">
+                          {booking.guest?.email || booking.customer?.email}
                         </div>
                       ) : null}
                     </td>
                     <td>
                       <div className="ops-cell-primary">{formatRoomLabel(booking)}</div>
+                      <div className="ops-cell-secondary">{formatBranchLabel(booking)}</div>
                       <div className="ops-inline-badges" style={{ marginTop: "4px" }}>
                         <span
                           className={`badge ${getRoomStatusBadgeClass(booking.room?.status)}`}
@@ -413,9 +435,20 @@ export function BookingLifecycleActionsView({
                       </div>
                     </td>
                     <td>
-                      <span className={`badge ${getBookingStatusBadgeClass(booking.status)}`}>
-                        {getBookingStatusLabel(booking.status)}
-                      </span>
+                      <div className="ops-inline-badges">
+                        <span className={`badge ${getBookingStatusBadgeClass(booking.status)}`}>
+                          {getBookingStatusLabel(booking.status)}
+                        </span>
+                        {booking.payment_status ? (
+                          <span
+                            className={`badge ${getBookingOverallPaymentStatusBadgeClass(
+                              booking.payment_status
+                            )}`}
+                          >
+                            {getBookingOverallPaymentStatusLabel(booking.payment_status)}
+                          </span>
+                        ) : null}
+                      </div>
                     </td>
                   </tr>
                 </tbody>
@@ -503,6 +536,36 @@ export function BookingLifecycleActionsView({
                   noShowBlockReason ||
                   checkOutBlockReason}
               </span>
+              {booking.status === "cancelled" &&
+              (booking.cancelled_by_user ||
+                booking.cancelled_at_ist ||
+                booking.cancelled_at ||
+                booking.cancellation_reason ||
+                booking.cancellation_initiator) ? (
+                <div className="ops-cell-secondary" style={{ marginTop: "6px" }}>
+                  <div>
+                    <strong>Initiated by:</strong>{" "}
+                    {getCancellationInitiatorLabel(
+                      resolveEffectiveCancellationInitiator(booking),
+                      booking.cancelled_by_user
+                    )}
+                    {booking.cancelled_by ? ` (User #${booking.cancelled_by})` : ""}
+                    {booking.cancellation_source
+                      ? ` · Source: ${getCancellationSourceLabel(booking.cancellation_source)}`
+                      : ""}
+                    {booking.cancelled_at_ist || booking.cancelled_at
+                      ? ` · ${formatBookingDateTime(
+                          booking.cancelled_at_ist ?? booking.cancelled_at
+                        )}`
+                      : ""}
+                  </div>
+                  {booking.cancellation_reason ? (
+                    <div style={{ marginTop: "2px" }}>
+                      <strong>Reason:</strong> {booking.cancellation_reason}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           ) : null}
 
@@ -623,7 +686,7 @@ export function BookingLifecycleActionsView({
       )}
 
       {/* Confirmation Dialog */}
-      {booking && pendingAction && dialogMeta ? (
+      {booking && pendingAction && dialogMeta && !isTerminalStatus ? (
         <div
           className="modal-backdrop"
           role="presentation"
@@ -658,10 +721,32 @@ export function BookingLifecycleActionsView({
             </div>
 
             <div className="modal-body">
-              <p>
-                <strong>Customer:</strong> {formatCustomerLabel(booking)} ·{" "}
-                <strong>Room:</strong> {formatRoomLabel(booking)}
-              </p>
+              <div className="ops-mobile-meta-grid" style={{ marginBottom: "4px" }}>
+                <div>
+                  <span className="ops-cell-secondary">Booking Reference</span>
+                  <div className="ops-cell-primary ops-cell-mono">{booking.booking_reference}</div>
+                </div>
+                <div>
+                  <span className="ops-cell-secondary">Customer</span>
+                  <div className="ops-cell-primary">{formatCustomerLabel(booking)}</div>
+                </div>
+                <div>
+                  <span className="ops-cell-secondary">Room Category</span>
+                  <div className="ops-cell-primary">
+                    {booking.room?.category_name ?? "Standard"} (
+                    {booking.room?.is_ac === false ? "Non-AC" : "AC"}) &middot;{" "}
+                    {formatRoomLabel(booking)}
+                  </div>
+                </div>
+                <div>
+                  <span className="ops-cell-secondary">Payment Status</span>
+                  <div style={{ marginTop: "2px" }}>
+                    <span className={`badge ${getBookingOverallPaymentStatusBadgeClass(booking.payment_status ?? "unpaid")}`}>
+                      {getBookingOverallPaymentStatusLabel(booking.payment_status ?? "unpaid")}
+                    </span>
+                  </div>
+                </div>
+              </div>
               <p className="ops-status-note">
                 <strong>Scheduled window:</strong>{" "}
                 {formatBookingDateTime(booking.check_in_at)} →{" "}
@@ -676,6 +761,23 @@ export function BookingLifecycleActionsView({
                 </div>
                 <p>{dialogMeta.warningBody}</p>
               </div>
+
+              {pendingAction === "cancel" &&
+              (booking.payment_status === "paid" ||
+                booking.payment_status === "partially_paid" ||
+                (booking.paid_amount ?? 0) > 0) ? (
+                <div className="avail-banner avail-banner-error" role="status">
+                  <div className="avail-banner-title">
+                    <AlertTriangle size={16} aria-hidden="true" />
+                    <span>Collected payment requires staff-assisted refund review</span>
+                  </div>
+                  <span>
+                    This booking already has a collected payment. Cancelling releases the room slot
+                    only; existing payment records are preserved and will NOT be marked refunded
+                    automatically unless confirmed via Razorpay / Payments review.
+                  </span>
+                </div>
+              ) : null}
 
               {pendingAction === "cancel" ? (
                 <div className="field-group">

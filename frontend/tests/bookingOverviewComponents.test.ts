@@ -653,3 +653,186 @@ test("BookingOverviewTable renders loading, error, and empty states cleanly", ()
   (errorStateEl.props.onRetry as () => void)();
   assert.equal(retryCount, 1);
 });
+
+test("BookingOverviewFilters, BookingOverviewTable, and BookingInspectModal render cancellation audit history consistently", async () => {
+  const { BookingInspectModal } = await import(
+    "../src/components/operations/BookingInspectModal.tsx"
+  );
+
+  const filterHtml = renderToStaticMarkup(
+    React.createElement(BookingOverviewFilters, {
+      value: { ...EMPTY_BOOKING_FILTERS, status: "cancelled", cancellation_initiator: "system" },
+      onChange: () => {},
+      onReset: () => {},
+    })
+  );
+  assert.match(filterHtml, /Showing Cancelled History/);
+  assert.match(filterHtml, /Cancelled by/);
+  assert.match(filterHtml, /Automated System/);
+
+  const cancelledSample: StaffBooking = {
+    id: 812,
+    booking_reference: "HGR-CANAUDIT01",
+    branch_id: 1,
+    room_id: 101,
+    user_id: 55,
+    booking_type: "hourly",
+    booking_source: "online",
+    status: "cancelled",
+    check_in_at: "2026-12-23T06:00:00Z",
+    check_out_at: "2026-12-23T09:00:00Z",
+    actual_check_in_at: null,
+    actual_check_out_at: null,
+    guest_count: 2,
+    duration_units: 3,
+    unit_rate: 750,
+    total_amount: 2250,
+    special_requests: null,
+    cancellation_reason: "Guest flight rescheduled by airline",
+    cancelled_by: 55,
+    cancelled_at: "2026-12-23T05:15:00Z",
+    cancelled_at_ist: "2026-12-23T10:45:00+05:30",
+    cancellation_initiator: "customer",
+    cancellation_source: "guest_self_service",
+    cancelled_by_user: { id: 55, full_name: "Priya Guest", role: "customer" },
+    created_at: "2026-12-22T12:00:00Z",
+    updated_at: "2026-12-23T05:15:00Z",
+  };
+
+  const tableHtml = renderToStaticMarkup(
+    React.createElement(BookingOverviewTable, { bookings: [cancelledSample] })
+  );
+  assert.match(tableHtml, /Guest flight rescheduled by airline/);
+  assert.match(tableHtml, /Customer \(Priya Guest\)/);
+
+  const inspectHtml = renderToStaticMarkup(
+    React.createElement(BookingInspectModal, {
+      isOpen: true,
+      booking: cancelledSample,
+      onClose: () => {},
+    })
+  );
+  assert.match(inspectHtml, /Cancellation Reason &amp; Audit Details/);
+  assert.match(inspectHtml, /Guest flight rescheduled by airline/);
+  assert.match(inspectHtml, /Guest Self-Service/);
+  assert.match(inspectHtml, /#812 \(HGR-CANAUDIT01\)/);
+  assert.match(inspectHtml, /User #55/);
+});
+
+test("BookingInspectModal handles loading, error+retry, and complete details across all booking profiles", async () => {
+  const { BookingInspectModal } = await import(
+    "../src/components/operations/BookingInspectModal.tsx"
+  );
+
+  // Closed modal renders nothing
+  const closedHtml = renderToStaticMarkup(
+    React.createElement(BookingInspectModal, {
+      isOpen: false,
+      booking: null,
+      loading: true,
+      onClose: () => {},
+    })
+  );
+  assert.equal(closedHtml, "");
+
+  // Loading state renders inside modal without blank screen
+  const loadingHtml = renderToStaticMarkup(
+    React.createElement(BookingInspectModal, {
+      isOpen: true,
+      booking: null,
+      loading: true,
+      onClose: () => {},
+    })
+  );
+  assert.match(loadingHtml, /Loading reservation details/);
+  assert.match(loadingHtml, /Close booking inspection/);
+
+  // Error state renders meaningful error + Retry + Close inside modal
+  const errorHtml = renderToStaticMarkup(
+    React.createElement(BookingInspectModal, {
+      isOpen: true,
+      booking: null,
+      loading: false,
+      error: "You do not have access to this booking.",
+      onRetry: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.match(errorHtml, /Unable to load reservation details/);
+  assert.match(errorHtml, /You do not have access to this booking\./);
+  assert.match(errorHtml, /Try again/);
+  assert.match(errorHtml, />Close<\/button>/);
+
+  // Offline / completed / auto-cancelled details check (package rate, floor, category, source, txn ref, cancellation audit)
+  const autoCancelledHtml = renderToStaticMarkup(
+    React.createElement(BookingInspectModal, {
+      isOpen: true,
+      booking: {
+        ...makeSampleHourlyBooking({
+          id: 901,
+          booking_reference: "HGR-AUTO-901",
+          status: "cancelled",
+          unit_rate: 699,
+          base_package_price: 699,
+          total_amount: 699,
+          booking_source: "online",
+          payment_status: "unpaid",
+          cancellation_reason: "Automatically cancelled: unpaid after 30 minutes past check-in.",
+          cancellation_initiator: "system",
+          cancellation_source: "auto_unpaid_grace",
+          cancelled_at: "2026-12-23T06:00:00Z",
+          cancelled_at_ist: "2026-12-23T11:30:00+05:30",
+        }),
+        room: {
+          id: 101,
+          room_number: "104",
+          floor: 2,
+          status: "available",
+          is_ac: true,
+          category_id: 1,
+          category_name: "Standard AC",
+        },
+      },
+      bookingPayments: {
+        booking_id: 901,
+        booking_reference: "HGR-AUTO-901",
+        booking_status: "cancelled",
+        currency: "INR",
+        booking_total: 699,
+        paid_amount: 0,
+        refunded_amount: 0,
+        outstanding_balance: 699,
+        payments: [
+          {
+            id: 501,
+            booking_id: 901,
+            branch_id: 1,
+            user_id: 55,
+            amount: 699,
+            currency: "INR",
+            payment_method: "upi",
+            status: "failed",
+            transaction_reference: "TXN-OFFLINE-991",
+            paid_at: null,
+            notes: null,
+            refunded_amount: 0,
+            net_paid_amount: 0,
+            refundable_amount: 0,
+            refunded_at: null,
+            refund_reason: null,
+            created_at: "2026-12-23T05:25:00Z",
+            updated_at: "2026-12-23T05:25:00Z",
+          },
+        ],
+      },
+      onClose: () => {},
+    })
+  );
+  assert.match(autoCancelledHtml, /HGR-AUTO-901/);
+  assert.match(autoCancelledHtml, /Category: Standard AC · Floor 2/);
+  assert.match(autoCancelledHtml, /Package Rate:<\/strong> ₹699/);
+  assert.match(autoCancelledHtml, /Transaction Ref:<\/strong> TXN-OFFLINE-991/);
+  assert.match(autoCancelledHtml, /Ref: TXN-OFFLINE-991/);
+  assert.match(autoCancelledHtml, /Automated System/);
+  assert.match(autoCancelledHtml, /Automatically cancelled: unpaid after 30 minutes past check-in\./);
+});

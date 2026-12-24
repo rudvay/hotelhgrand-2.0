@@ -13,6 +13,8 @@ import {
   getBookingStatusBadgeClass,
   getBookingStatusLabel,
   getBookingTypeLabel,
+  getCancellationInitiatorLabel,
+  resolveEffectiveCancellationInitiator,
 } from "../../utils/operations.ts";
 import { Button } from "../common/Button.tsx";
 import { EmptyState, ErrorState, LoadingState } from "../common/StateFeedback.tsx";
@@ -309,6 +311,29 @@ export function BookingOverviewTable({
                           <span className={`badge ${getBookingStatusBadgeClass(booking.status)}`}>
                             {getBookingStatusLabel(booking.status)}
                           </span>
+                          {booking.status === "cancelled" ? (
+                            <div className="ops-cell-secondary" style={{ marginTop: "4px", maxWidth: "240px" }}>
+                              <div>
+                                By{" "}
+                                <strong>
+                                  {getCancellationInitiatorLabel(
+                                    resolveEffectiveCancellationInitiator(booking),
+                                    booking.cancelled_by_user
+                                  )}
+                                </strong>
+                                {booking.cancelled_at_ist || booking.cancelled_at
+                                  ? ` · ${formatBookingDateTime(
+                                      booking.cancelled_at_ist ?? booking.cancelled_at
+                                    )}`
+                                  : ""}
+                              </div>
+                              {booking.cancellation_reason ? (
+                                <div title={booking.cancellation_reason}>
+                                  {booking.cancellation_reason}
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : null}
                         </td>
                         <td className="ops-cell-num">{formatOptionalInr(booking.total_amount)}</td>
                         {onSelectBooking ? (
@@ -372,6 +397,22 @@ export function BookingOverviewTable({
                       ) : null}
                     </div>
                   </div>
+                  {booking.status === "cancelled" ? (
+                    <div className="ops-cell-secondary">
+                      <strong>
+                        {getCancellationInitiatorLabel(
+                          resolveEffectiveCancellationInitiator(booking),
+                          booking.cancelled_by_user
+                        )}
+                      </strong>
+                      {booking.cancelled_at_ist || booking.cancelled_at
+                        ? ` · ${formatBookingDateTime(
+                            booking.cancelled_at_ist ?? booking.cancelled_at
+                          )}`
+                        : ""}
+                      {booking.cancellation_reason ? ` — ${booking.cancellation_reason}` : ""}
+                    </div>
+                  ) : null}
 
                   <div className="ops-inline-badges">
                     <span className={`badge ${getBookingSourceBadgeClass(booking.booking_source)}`}>

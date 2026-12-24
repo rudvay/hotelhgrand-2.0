@@ -611,6 +611,113 @@ class TestOwnerExpenseManagement(unittest.TestCase):
             )
             self.assertEqual(cust_res.status_code, 403, f"Expected 403 for customer {method} {path}")
 
+        # Structured financial reports and exports are also strictly Owner-only
+        for report_path in (
+            "/api/reports/expenses",
+            "/api/reports/expenses/export?format=xlsx",
+            "/api/reports/expenses/export?format=pdf",
+            "/api/reports/profit-loss",
+        ):
+            self.assertEqual(self.client.get(report_path).status_code, 401)
+            self.assertEqual(self.client.get(report_path, headers=mgr_headers).status_code, 403)
+            self.assertEqual(self.client.get(report_path, headers=cust_headers).status_code, 403)
+
+    def test_payment_method_analytics_structured_reports_and_xlsx_pdf_exports(self):
+        from openpyxl import load_workbook
+
+        owner_headers = self._auth_headers("owner@hotelhgrand.in", "OwnerPassword!123")
+        seed_rows = [
+            {
+                "expense_name": "Monthly Branch Payroll",
+                "category": "Staff Salaries",
+                "expense_type": "branch",
+                "branch_id": self.branch_1.id,
+                "amount": "20000.00",
+                "expense_date": "2026-12-05",
+                "payment_method": "Bank Transfer",
+            },
+            {
+                "expense_name": "Kitchen Supply Refill",
+                "category": "Food & Kitchen",
+                "expense_type": "branch",
+                "branch_id": self.branch_2.id,
+                "amount": "12000.00",
+                "expense_date": "2026-12-10",
+                "payment_method": "UPI",
+            },
+            {
+                "expense_name": "Corporate Cloud Ads",
+                "category": "Marketing",
+                "expense_type": "company_wide",
+                "amount": "8000.00",
+                "expense_date": "2026-11-15",
+                "payment_method": "Card",
+            },
+        ]
+        for payload in seed_rows:
+            res = self.client.post("/api/expenses", headers=owner_headers, json=payload)
+            self.assertEqual(res.status_code, 201)
+
+        # Payment method filtering & enhanced summary analytics
+        upi_list = self.client.get("/api/expenses?payment_method=UPI", headers=owner_headers)
+        self.assertEqual(upi_list.status_code, 200)
+        self.assertEqual(len(upi_list.get_json()["expenses"]), 1)
+
+        sum_res = self.client.get("/api/expenses/summary", headers=owner_headers)
+        self.assertEqual(sum_res.status_code, 200)
+        sum_data = sum_res.get_json()
+        self.assertEqual(sum_data["total_expenses"], 40000.0)
+        self.assertEqual(sum_data["highlights"]["average_monthly_expense"], 20000.0)
+        self.assertEqual(sum_data["highlights"]["highest_spending_category"]["category"], "Staff Salaries")
+        self.assertEqual(sum_data["highlights"]["highest_spending_branch"]["branch_id"], self.branch_1.id)
+        self.assertEqual(len(sum_data["by_payment_method"]), 3)
+        self.assertEqual(len(sum_data["monthly_category_matrix"]), 2)
+
+        # P&L explicitly surfaces has_reliable_revenue=False when no revenue exists
+        pl_res = self.client.get("/api/reports/profit-loss", headers=owner_headers)
+        self.assertEqual(pl_res.status_code, 200)
+        pl_summary = pl_res.get_json()["summary"]
+        self.assertEqual(pl_summary["net_revenue"], 0.0)
+        self.assertFalse(pl_summary["has_reliable_revenue"])
+
+        # Structured reports across periods & scopes
+        monthly_res = self.client.get(
+            "/api/reports/expenses?report_type=monthly&scope=overall&period_ref=2026-12-10",
+            headers=owner_headers,
+        )
+        self.assertEqual(monthly_res.status_code, 200)
+        monthly_data = monthly_res.get_json()
+        self.assertEqual(monthly_data["summary"]["total_expenses"], 32000.0)
+        self.assertEqual(monthly_data["period_label"], "December 2026")
+
+        cw_res = self.client.get(
+            "/api/reports/expenses?report_type=company_wide&scope=company_wide",
+            headers=owner_headers,
+        )
+        self.assertEqual(cw_res.status_code, 200)
+        self.assertEqual(cw_res.get_json()["summary"]["total_expenses"], 8000.0)
+
+        # Excel (.xlsx) export
+        xlsx_res = self.client.get(
+            "/api/reports/expenses/export?format=xlsx&report_type=annual&period_ref=2026-12-10",
+            headers=owner_headers,
+        )
+        self.assertEqual(xlsx_res.status_code, 200)
+        wb = load_workbook(io.BytesIO(xlsx_res.data))
+        self.assertIn("Summary", wb.sheetnames)
+        self.assertIn("Transactions", wb.sheetnames)
+        self.assertEqual(wb["Transactions"].max_row, 4)  # header + 3 expenses
+
+        # PDF (.pdf) export
+        pdf_res = self.client.get(
+            "/api/reports/expenses/export?format=pdf&report_type=branch_wise&scope=branch",
+            headers=owner_headers,
+        )
+        self.assertEqual(pdf_res.status_code, 200)
+        self.assertEqual(pdf_res.mimetype, "application/pdf")
+        self.assertTrue(pdf_res.data.startswith(b"%PDF-1.4"))
+        self.assertTrue(pdf_res.data.rstrip().endswith(b"%%EOF"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

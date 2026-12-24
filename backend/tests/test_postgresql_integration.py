@@ -96,6 +96,7 @@ def _pg_app_config(*, rate_limits: bool = False) -> dict:
         "SQLALCHEMY_DATABASE_URI": _PG_TEST_URL,
         "SECRET_KEY": "pg-integration-test-secret-key-at-least-32-bytes",
         "JWT_SECRET_KEY": "pg-integration-jwt-secret-key-at-least-32-bytes",
+        "ONLINE_PAYMENTS_ENABLED": True,
         "RAZORPAY_ENVIRONMENT": "test",
         "RAZORPAY_LIVE_MODE_APPROVED": False,
         "RAZORPAY_KEY_ID": "rzp_test_HotelHGrandPG",
@@ -241,7 +242,7 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
             self._reset_schema_and_replay_migrations()
 
             rev = db.session.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            self.assertEqual(rev, "c7a8e1f29d10")
+            self.assertEqual(rev, "d8b4f1a92e30")
 
             insp = sa_inspect(db.engine)
             self.assertEqual(insp.dialect.name, "postgresql")
@@ -300,7 +301,7 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
             upgrade(directory=_MIGRATIONS_DIR, revision="head")
             self.assertEqual(
                 db.session.execute(text("SELECT version_num FROM alembic_version")).scalar_one(),
-                "c7a8e1f29d10",
+                "d8b4f1a92e30",
             )
 
     def test_02_case_insensitive_functional_unique_indexes_reject_variants(self):

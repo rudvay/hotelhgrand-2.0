@@ -803,7 +803,19 @@ export function CategoryGuestBookingPageView({
 
                   {submitError ? (
                     <div className="avail-banner avail-banner-error" role="alert">
-                      {submitError}
+                      <div>{submitError}</div>
+                      {!isRecoveryMode && !submitting ? (
+                        <div className="avail-cta-row">
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            onClick={onBackToDetails}
+                          >
+                            Edit Guest Details
+                          </Button>
+                        </div>
+                      ) : null}
                     </div>
                   ) : null}
 

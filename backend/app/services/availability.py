@@ -34,6 +34,22 @@ BLOCKING_BOOKING_STATUSES = ("confirmed", "checked_in")
 UNBOOKABLE_ROOM_STATUSES = ("cleaning", "maintenance", "out_of_service")
 
 
+def sanitize_public_category_description(raw_description: str | None) -> str | None:
+    """Strip stale development placeholder text from public category descriptions."""
+    if not isinstance(raw_description, str):
+        return None
+    cleaned = raw_description.strip()
+    if not cleaned:
+        return None
+    lowered = cleaned.lower()
+    if (
+        lowered.startswith("temporary development room category")
+        or "pricing not configured" in lowered
+    ):
+        return None
+    return cleaned
+
+
 def parse_utc_datetime(value, field_name: str) -> tuple[datetime | None, tuple | None]:
     """Parse an ISO-8601 timestamp requiring explicit timezone info and normalize to UTC."""
     if not isinstance(value, str) or not value.strip():
@@ -456,8 +472,10 @@ def lock_room_and_booking(
         db.session.execute(
             db.select(Booking)
             .options(
+                selectinload(Booking.branch),
                 selectinload(Booking.room).selectinload(Room.category),
                 selectinload(Booking.customer),
+                selectinload(Booking.payments),
             )
             .where(Booking.id == booking_id)
             .with_for_update()
@@ -507,6 +525,13 @@ def is_room_available(
     bookable_err = validate_room_and_category_bookable(room)
     if bookable_err is not None:
         return False, bookable_err
+
+    if room.status == "occupied" and check_in_at <= utcnow():
+        return False, json_error(
+            "booking_conflict",
+            "Room is currently occupied and cannot be booked for an immediate stay.",
+            409,
+        )
 
     if has_overlapping_blocking_booking(
         room.id,
@@ -625,6 +650,8 @@ def find_available_rooms(
 
     if branch_id is not None:
         stmt = stmt.where(Room.branch_id == branch_id)
+    if check_in_at <= utcnow():
+        stmt = stmt.where(Room.status != "occupied")
     if category_id is not None:
         stmt = stmt.where(Room.category_id == category_id)
     if room_id is not None:
@@ -1063,7 +1090,7 @@ def find_public_category_options(
                     "category_id": category.id,
                     "branch_id": category.branch_id,
                     "name": category.name,
-                    "description": category.description,
+                    "description": sanitize_public_category_description(category.description),
                     "is_ac": ac_flag,
                     "ac_label": ac_label,
                     "pricing_mode": "package" if has_pkg_mode else booking_type,

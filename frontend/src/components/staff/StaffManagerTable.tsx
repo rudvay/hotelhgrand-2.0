@@ -1,4 +1,4 @@
-import { Building2, Edit3, Eye, Power, UserPlus, Users } from "lucide-react";
+import { Building2, Edit3, Eye, KeyRound, Power, UserPlus, Users } from "lucide-react";
 import type { BranchManagerRecord, PublicBranch } from "../../types/api";
 import {
   formatManagerBranchLabel,
@@ -18,6 +18,7 @@ export interface StaffManagerTableProps {
   onClearFilters?: () => void;
   onCreateClick?: () => void;
   onViewDetails: (manager: BranchManagerRecord) => void;
+  onResetPassword?: (manager: BranchManagerRecord) => void;
   onEdit: (manager: BranchManagerRecord) => void;
   onRequestStatusToggle: (manager: BranchManagerRecord) => void;
 }
@@ -33,6 +34,7 @@ export function StaffManagerTable({
   onClearFilters,
   onCreateClick,
   onViewDetails,
+  onResetPassword,
   onEdit,
   onRequestStatusToggle,
 }: StaffManagerTableProps) {
@@ -173,6 +175,16 @@ export function StaffManagerTable({
                               variant="secondary"
                               size="sm"
                               disabled={isBusy}
+                              onClick={() => (onResetPassword ?? onViewDetails)(manager)}
+                              aria-label={`Reset password for ${manager.full_name}`}
+                            >
+                              <KeyRound size={14} aria-hidden="true" />
+                              Reset Password
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              disabled={isBusy}
                               onClick={() => onEdit(manager)}
                               aria-label={`Edit ${manager.full_name}`}
                             >
@@ -265,6 +277,15 @@ export function StaffManagerTable({
                     >
                       <Eye size={14} aria-hidden="true" />
                       View
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={isBusy}
+                      onClick={() => (onResetPassword ?? onViewDetails)(manager)}
+                    >
+                      <KeyRound size={14} aria-hidden="true" />
+                      Reset Password
                     </Button>
                     <Button
                       variant="secondary"

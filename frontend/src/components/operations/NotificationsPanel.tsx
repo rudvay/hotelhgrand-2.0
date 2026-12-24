@@ -1,4 +1,4 @@
-import { Bell, CheckCheck, RefreshCw } from "lucide-react";
+import { AlertTriangle, Bell, CheckCheck, RefreshCw } from "lucide-react";
 import type { DashboardNotificationRecord, DashboardNotificationType } from "../../types/api";
 import {
   formatBookingDateTime,
@@ -30,6 +30,9 @@ export interface NotificationsPanelProps {
   error?: string | null;
   busyNotificationId?: number | null;
   markingAllRead?: boolean;
+  inspectingBookingId?: number | null;
+  inspectError?: string | null;
+  onDismissInspectError?: () => void;
   onToggleUnreadOnly: (unreadOnly: boolean) => void;
   onNotificationTypeChange?: (type: DashboardNotificationType | "") => void;
   onRefresh: () => void;
@@ -47,6 +50,9 @@ export function NotificationsPanel({
   error = null,
   busyNotificationId = null,
   markingAllRead = false,
+  inspectingBookingId = null,
+  inspectError = null,
+  onDismissInspectError,
   onToggleUnreadOnly,
   onNotificationTypeChange,
   onRefresh,
@@ -120,6 +126,31 @@ export function NotificationsPanel({
           </Button>
         </div>
       </div>
+
+      {inspectError ? (
+        <div
+          className="avail-banner avail-banner-error"
+          role="alert"
+          style={{ marginBottom: "var(--space-3)" }}
+        >
+          <div className="override-card-top">
+            <span className="avail-banner-title">
+              <AlertTriangle size={16} aria-hidden="true" />
+              <span>{inspectError}</span>
+            </span>
+            {onDismissInspectError ? (
+              <button
+                type="button"
+                className="inline-link-btn"
+                onClick={onDismissInspectError}
+                aria-label="Dismiss booking inspection error"
+              >
+                Dismiss
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
 
       {loading && notifications.length === 0 ? (
         <div className="ops-state-slot">
@@ -197,9 +228,10 @@ export function NotificationsPanel({
                     <Button
                       variant="ghost"
                       size="sm"
+                      disabled={inspectingBookingId === bookingId}
                       onClick={() => onInspectBooking(bookingId)}
                     >
-                      Inspect Booking
+                      {inspectingBookingId === bookingId ? "Opening..." : "Inspect Booking"}
                     </Button>
                   ) : null}
                   {!item.is_read ? (

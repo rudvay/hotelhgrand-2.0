@@ -10,6 +10,7 @@ import {
   Power,
   RotateCcw,
   Snowflake,
+  Sparkles,
   Tag,
   Trash2,
   Users,
@@ -31,6 +32,7 @@ import {
   fetchStaffCategories,
   fetchStaffRoom,
   fetchStaffRooms,
+  patchStaffRoomStatus,
   updateStaffRoom,
 } from "../services/inventoryApi";
 import { fetchPublicBranches } from "../services/publicApi";
@@ -41,6 +43,7 @@ import type {
   StaffRoom,
 } from "../types/api";
 import { formatOptionalInr } from "../utils/format";
+import { formatBookingDateTime } from "../utils/operations";
 import { acFilterToQueryParam, getAuthorizedBranchOptions } from "../utils/roomForm";
 
 type InventoryTab = "rooms" | "categories" | "pricing";
@@ -240,6 +243,33 @@ export function RoomManagementPage() {
       setFeedbackBanner({
         type: "error",
         message: err instanceof Error ? err.message : "Could not update room active state.",
+      });
+    } finally {
+      setBusyRoomId(null);
+    }
+  };
+
+  const handleQuickRoomStatus = async (
+    room: StaffRoom,
+    targetStatus: "available" | "cleaning" | "maintenance"
+  ) => {
+    setFeedbackBanner(null);
+    setBusyRoomId(room.id);
+    try {
+      const updated = await patchStaffRoomStatus(room.id, targetStatus);
+      setFeedbackBanner({
+        type: "success",
+        message:
+          room.status === "cleaning" && updated.status === "available"
+            ? `Room ${updated.room_number} housekeeping cleared and marked Available.`
+            : `Room ${updated.room_number} status updated to ${statusLabel(updated.status)}.`,
+      });
+      roomsState.reload();
+      inventorySummaryState.reload();
+    } catch (err) {
+      setFeedbackBanner({
+        type: "error",
+        message: err instanceof Error ? err.message : "Could not update room status.",
       });
     } finally {
       setBusyRoomId(null);
@@ -712,9 +742,14 @@ export function RoomManagementPage() {
                               </span>
                             </div>
 
-                            <span className={`badge ${statusBadgeClass(room.status)}`}>
-                              {statusLabel(room.status)}
-                            </span>
+                            <div className="ops-inline-badges">
+                              <span className={`badge ${statusBadgeClass(room.status)}`}>
+                                {statusLabel(room.status)}
+                              </span>
+                              {room.is_reserved ? (
+                                <span className="badge badge-gold">Reserved</span>
+                              ) : null}
+                            </div>
                           </div>
 
                           <div className="override-card-top">
@@ -736,6 +771,19 @@ export function RoomManagementPage() {
                               {room.branch.name} ({room.branch.code})
                             </span>
                           </div>
+                        ) : null}
+
+                        {room.next_confirmed_booking ? (
+                          <p className="field-hint" style={{ margin: 0 }}>
+                            Next reservation: <strong>{room.next_confirmed_booking.booking_reference}</strong>{" "}
+                            · {formatBookingDateTime(room.next_confirmed_booking.check_in_at)}
+                          </p>
+                        ) : null}
+                        {room.active_checked_in_booking ? (
+                          <p className="field-hint" style={{ margin: 0 }}>
+                            Checked-in stay:{" "}
+                            <strong>{room.active_checked_in_booking.booking_reference}</strong>
+                          </p>
                         ) : null}
 
                         {keyAmenities.length > 0 ? (
@@ -796,6 +844,28 @@ export function RoomManagementPage() {
                         </div>
 
                         <div className="inventory-card-actions">
+                          {room.status === "cleaning" ? (
+                            <Button
+                              variant="gold"
+                              size="sm"
+                              disabled={busyRoomId === room.id}
+                              onClick={() => handleQuickRoomStatus(room, "available")}
+                              aria-label={`Complete cleaning for room ${room.room_number}`}
+                            >
+                              <Sparkles size={14} aria-hidden="true" />
+                              Complete Cleaning
+                            </Button>
+                          ) : room.status === "maintenance" || room.status === "out_of_service" ? (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              disabled={busyRoomId === room.id}
+                              onClick={() => handleQuickRoomStatus(room, "available")}
+                              aria-label={`Mark room ${room.room_number} available`}
+                            >
+                              Mark Available
+                            </Button>
+                          ) : null}
                           <Button
                             variant="secondary"
                             size="sm"

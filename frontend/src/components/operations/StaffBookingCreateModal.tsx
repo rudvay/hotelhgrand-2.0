@@ -3,10 +3,12 @@ import {
   BedDouble,
   CalendarPlus,
   CheckCircle2,
+  Printer,
   RefreshCw,
   Search,
   UserCheck,
   UserPlus,
+  Wallet,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
@@ -17,6 +19,7 @@ import {
 } from "../../services/inventoryApi.ts";
 import {
   createWalkInCustomer,
+  lookupCustomerByPhone,
   searchCustomers,
   type CustomerSearchParams,
 } from "../../services/operationsApi.ts";
@@ -26,24 +29,29 @@ import type {
   BookingType,
   CreateBookingPayload,
   CreateCustomerPayload,
+  CustomerPhoneLookupResponse,
   CustomersListResponse,
   CustomerSummary,
+  PaymentMethod,
   PublicAvailabilityResponse,
   PublicAvailableRoom,
   PublicBranch,
   RoomCategory,
+  StaffBooking,
 } from "../../types/api";
 import {
   MAX_CUSTOMER_SEARCH_LENGTH,
   MAX_SPECIAL_REQUESTS_LENGTH,
   PROPERTY_TIME_ZONE,
   STAFF_BOOKING_SOURCES,
+  SUPPORTED_PAYMENT_METHODS,
   buildCreateStaffBookingPayload,
   extractSelectableAvailableRooms,
   formatAvailableRoomEstimateSummary,
   formatBookingDateTime,
   getBookingSourceLabel,
   getBookingTypeLabel,
+  getPaymentMethodLabel,
   isAvailableRoomPricedForBookingType,
   isoToPropertyDateTimeLocal,
   propertyDateTimeLocalToIsoUtc,
@@ -58,6 +66,7 @@ import {
   type StaffBookingSource,
   type WalkInCustomerValidationResult,
 } from "../../utils/operations.ts";
+import { formatInr } from "../../utils/format.ts";
 import { DEFAULT_PHONE_COUNTRY } from "../../utils/authValidation.ts";
 import { Button } from "../common/Button.tsx";
 import { PhoneNumberField } from "../common/PhoneNumberField.tsx";
@@ -82,6 +91,11 @@ export interface StaffBookingCreateFormState {
   acFilter: AcFilterValue;
   selectedRoomId: number | null;
   specialRequests: string;
+  confirmImmediately?: boolean;
+  offlinePaymentMethod?: PaymentMethod | "";
+  offlineAmountPaid?: string;
+  offlinePaymentReference?: string;
+  offlinePaymentNotes?: string;
 }
 
 export interface WalkInCustomerFormState {
@@ -101,6 +115,7 @@ export interface StaffBookingCreateFieldErrors {
   guestCount?: string;
   roomId?: string;
   specialRequests?: string;
+  offlinePayment?: string;
 }
 
 export interface StaffBookingCreateEvaluation {
@@ -126,10 +141,17 @@ export interface StaffBookingCreateModalProps {
   categories?: readonly RoomCategory[];
   isSubmitting?: boolean;
   serverError?: string | null;
+  createdBookingReceipt?: StaffBooking | null;
   availabilityInvalidationKey?: number;
   onDismissServerError?: () => void;
   onClose: () => void;
+  onDoneReceipt?: () => void;
   onSubmit: (payload: CreateBookingPayload) => void | Promise<void>;
+  onLookupCustomerByPhone?: (
+    phone: string,
+    phoneCountry?: string,
+    signal?: AbortSignal
+  ) => Promise<CustomerPhoneLookupResponse>;
   onSearchCustomers?: (
     params?: CustomerSearchParams,
     signal?: AbortSignal
@@ -167,6 +189,7 @@ export interface StaffBookingCreateModalViewProps extends StaffBookingCreateModa
   availabilityConflictInvalidated?: boolean;
   showValidationErrors: boolean;
   localSubmitting?: boolean;
+  phoneLookupNotice?: string | null;
   onFieldChange: <K extends keyof StaffBookingCreateFormState>(
     field: K,
     value: StaffBookingCreateFormState[K]
@@ -516,11 +539,38 @@ export function evaluateStaffBookingCreateForm(params: {
     fieldErrors.specialRequests = specialReqValidation.error;
   }
 
+  const confirmNow = Boolean(form.confirmImmediately);
+  const chosenMethod = (form.offlinePaymentMethod ?? "") as PaymentMethod | "";
+  const rawPaid = (form.offlineAmountPaid ?? "").trim();
+  let parsedAmountPaid = 0;
+  if (confirmNow && chosenMethod !== "") {
+    if (rawPaid === "") {
+      fieldErrors.offlinePayment = "Enter an amount paid (or select Pay Later).";
+    } else {
+      const n = Number(rawPaid);
+      if (!Number.isFinite(n) || n < 0) {
+        fieldErrors.offlinePayment = "Amount paid must be zero or a positive INR amount.";
+      } else if (
+        estimateSummary &&
+        estimateSummary.estimatedTotal !== null &&
+        n > estimateSummary.estimatedTotal
+      ) {
+        fieldErrors.offlinePayment = `Amount paid cannot exceed estimated booking total (${formatInr(
+          estimateSummary.estimatedTotal
+        )}).`;
+      } else {
+        parsedAmountPaid = Math.round(n * 100) / 100;
+      }
+    }
+  }
+
   const buildResult = buildCreateStaffBookingPayload({
     scope,
     userId: selectedCustomer?.id ?? null,
     branchId: resolvedBranchId,
     roomId: selectedRoom?.id ?? null,
+    categoryId: selectedRoom ? undefined : form.categoryId || undefined,
+    isAc: selectedRoom ? undefined : acFilterToApiParam(form.acFilter),
     bookingType: form.bookingType,
     bookingSource: form.bookingSource,
     checkInLocal: form.checkInLocal,
@@ -529,6 +579,16 @@ export function evaluateStaffBookingCreateForm(params: {
     specialRequests: form.specialRequests,
     minBookingHours: effectiveMinHours,
     maxOccupancy: effectiveMaxOccupancy,
+    confirm: confirmNow,
+    initialPayment:
+      confirmNow && chosenMethod !== "" && parsedAmountPaid > 0
+        ? {
+            paymentMethod: chosenMethod,
+            amountPaid: parsedAmountPaid,
+            transactionReference: form.offlinePaymentReference,
+            notes: form.offlinePaymentNotes,
+          }
+        : null,
   });
 
   const isReadyToSubmit = Boolean(
@@ -567,8 +627,10 @@ export function StaffBookingCreateModalView({
   branches = [],
   isSubmitting = false,
   serverError = null,
+  createdBookingReceipt = null,
   onDismissServerError,
   onClose,
+  onDoneReceipt,
   form,
   evaluation,
   selectedCustomer,
@@ -591,6 +653,7 @@ export function StaffBookingCreateModalView({
   availabilityConflictInvalidated = false,
   showValidationErrors,
   localSubmitting = false,
+  phoneLookupNotice = null,
   onFieldChange,
   onCustomerSearchQueryChange,
   onSearchCustomersTrigger,
@@ -666,6 +729,137 @@ export function StaffBookingCreateModalView({
 
   const checkInIsoPreview = propertyDateTimeLocalToIsoUtc(form.checkInLocal);
   const checkOutIsoPreview = propertyDateTimeLocalToIsoUtc(form.checkOutLocal);
+
+  if (createdBookingReceipt) {
+    const receiptPaid = createdBookingReceipt.paid_amount ?? 0;
+    const receiptBalance =
+      createdBookingReceipt.outstanding_balance ??
+      Math.max(0, createdBookingReceipt.total_amount - receiptPaid);
+    return (
+      <div
+        className="modal-backdrop"
+        role="presentation"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) {
+            (onDoneReceipt ?? onClose)();
+          }
+        }}
+      >
+        <div
+          className="modal-dialog modal-dialog-md"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Printable Offline Booking Receipt"
+        >
+          <div className="modal-header">
+            <div>
+              <span className="eyebrow">Booking Created &amp; Receipt Ready</span>
+              <h3 style={{ marginTop: "4px" }}>
+                Reservation {createdBookingReceipt.booking_reference}
+              </h3>
+            </div>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onDoneReceipt ?? onClose}
+              aria-label="Close booking receipt"
+            >
+              <X size={18} aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="modal-body">
+            <div className="avail-banner avail-banner-success" role="status">
+              <div className="avail-banner-title">
+                <CheckCircle2 size={16} aria-hidden="true" />
+                <span>
+                  {createdBookingReceipt.status === "confirmed"
+                    ? "Reservation confirmed & room allocated"
+                    : "Pending reservation created"}
+                </span>
+              </div>
+            </div>
+
+            <div className="ops-mobile-meta-grid">
+              <div>
+                <span className="ops-cell-secondary">Booking Reference</span>
+                <div className="ops-cell-primary ops-cell-mono">
+                  {createdBookingReceipt.booking_reference}
+                </div>
+              </div>
+              <div>
+                <span className="ops-cell-secondary">Branch</span>
+                <div className="ops-cell-primary">
+                  {createdBookingReceipt.branch?.name ?? `Branch #${createdBookingReceipt.branch_id}`}
+                </div>
+              </div>
+              <div>
+                <span className="ops-cell-secondary">Guest</span>
+                <div className="ops-cell-primary">
+                  {createdBookingReceipt.guest?.full_name ??
+                    createdBookingReceipt.customer?.full_name ??
+                    "Guest"}
+                </div>
+                <div className="ops-cell-secondary">
+                  {createdBookingReceipt.guest?.phone ?? createdBookingReceipt.customer?.phone ?? ""}
+                </div>
+              </div>
+              <div>
+                <span className="ops-cell-secondary">Room &amp; Category</span>
+                <div className="ops-cell-primary">
+                  {createdBookingReceipt.room?.category_name ?? "Standard"} (
+                  {createdBookingReceipt.room?.is_ac === false ? "Non-AC" : "AC"}) &middot; Room{" "}
+                  {createdBookingReceipt.room?.room_number ?? createdBookingReceipt.room_id}
+                </div>
+              </div>
+              <div>
+                <span className="ops-cell-secondary">Check-In (IST)</span>
+                <div className="ops-cell-primary">
+                  {formatBookingDateTime(createdBookingReceipt.check_in_at)}
+                </div>
+              </div>
+              <div>
+                <span className="ops-cell-secondary">Check-Out (IST)</span>
+                <div className="ops-cell-primary">
+                  {formatBookingDateTime(createdBookingReceipt.check_out_at)}
+                </div>
+              </div>
+              <div>
+                <span className="ops-cell-secondary">Total Booking Amount</span>
+                <div className="ops-cell-primary">
+                  {formatInr(createdBookingReceipt.total_amount)}
+                </div>
+              </div>
+              <div>
+                <span className="ops-cell-secondary">Paid / Remaining Balance</span>
+                <div className="ops-cell-primary">
+                  Paid: {formatInr(receiptPaid)} &middot; Due: {formatInr(receiptBalance)}
+                </div>
+              </div>
+            </div>
+
+            <div className="modal-footer">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  if (typeof window !== "undefined" && typeof window.print === "function") {
+                    window.print();
+                  }
+                }}
+              >
+                <Printer size={15} aria-hidden="true" />
+                Print Receipt
+              </Button>
+              <Button type="button" variant="primary" onClick={onDoneReceipt ?? onClose}>
+                Done
+              </Button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -771,9 +965,15 @@ export function StaffBookingCreateModalView({
               </div>
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                {phoneLookupNotice ? (
+                  <div className="avail-banner avail-banner-success" role="status">
+                    <span>{phoneLookupNotice}</span>
+                  </div>
+                ) : null}
+
                 <div className="field-group">
                   <label htmlFor={searchId} className="field-label">
-                    Search existing customer (name, email, or phone)
+                    Search existing customer by phone number, name, or email
                   </label>
                   <div className="ops-search-row">
                     <input
@@ -1145,6 +1345,39 @@ export function StaffBookingCreateModalView({
                 ) : null}
               </div>
 
+              <div className="field-group" style={{ gridColumn: "1 / -1" }}>
+                <span className="field-label">Quick package duration</span>
+                <div className="ops-inline-badges">
+                  {([1, 2, 4, 6, 12, 24] as const).map((hrs) => (
+                    <button
+                      key={hrs}
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={isBusy}
+                      onClick={() => {
+                        const ciIso = propertyDateTimeLocalToIsoUtc(form.checkInLocal);
+                        if (!ciIso) return;
+                        const ciMs = Date.parse(ciIso);
+                        if (!Number.isFinite(ciMs)) return;
+                        if (hrs === 24) {
+                          onFieldChange("bookingType", "full_day");
+                        } else if (form.bookingType !== "hourly") {
+                          onFieldChange("bookingType", "hourly");
+                        }
+                        const coLocal = isoToPropertyDateTimeLocal(
+                          new Date(ciMs + hrs * HOUR_MS).toISOString()
+                        );
+                        if (coLocal) {
+                          onFieldChange("checkOutLocal", coLocal);
+                        }
+                      }}
+                    >
+                      {hrs === 24 ? "24h (Full Day)" : `${hrs}h`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="field-group">
                 <label htmlFor={categoryId} className="field-label">
                   Room category filter (optional)
@@ -1389,13 +1622,148 @@ export function StaffBookingCreateModalView({
             )}
           </div>
 
+          {/* 4b. Optional Offline Payment & Confirmation */}
+          <section className="override-card" style={{ padding: "14px" }} aria-label="Offline payment">
+            <div className="override-card-top" style={{ marginBottom: "10px" }}>
+              <span className="avail-banner-title">
+                <Wallet size={16} aria-hidden="true" />
+                <span>Offline Confirmation &amp; Payment (Optional)</span>
+              </span>
+              <span className="badge badge-neutral">
+                {form.confirmImmediately ? "Confirm Stay Immediately" : "Pending Hold"}
+              </span>
+            </div>
+
+            <div className="form-grid-2">
+              <div className="field-group">
+                <label htmlFor={`${idPrefix}-confirm-mode`} className="field-label">
+                  Booking confirmation mode
+                </label>
+                <select
+                  id={`${idPrefix}-confirm-mode`}
+                  className="select"
+                  disabled={isBusy}
+                  value={form.confirmImmediately ? "confirm" : "pending"}
+                  onChange={(event) => {
+                    const confirmNow = event.target.value === "confirm";
+                    onFieldChange("confirmImmediately", confirmNow);
+                    if (!confirmNow) {
+                      onFieldChange("offlinePaymentMethod", "");
+                      onFieldChange("offlineAmountPaid", "");
+                    }
+                  }}
+                >
+                  <option value="pending">Create Pending Hold (collect payment later)</option>
+                  <option value="confirm">Confirm Booking Now &amp; Optional Payment</option>
+                </select>
+              </div>
+
+              {form.confirmImmediately ? (
+                <div className="field-group">
+                  <label htmlFor={`${idPrefix}-pay-method`} className="field-label">
+                    Payment method
+                  </label>
+                  <select
+                    id={`${idPrefix}-pay-method`}
+                    className="select"
+                    disabled={isBusy}
+                    value={form.offlinePaymentMethod ?? ""}
+                    onChange={(event) => {
+                      const nextMethod = event.target.value as PaymentMethod | "";
+                      onFieldChange("offlinePaymentMethod", nextMethod);
+                      if (
+                        nextMethod !== "" &&
+                        (!form.offlineAmountPaid || form.offlineAmountPaid === "0") &&
+                        evaluation.estimateSummary
+                      ) {
+                        onFieldChange(
+                          "offlineAmountPaid",
+                          String(evaluation.estimateSummary.estimatedTotal)
+                        );
+                      } else if (nextMethod === "") {
+                        onFieldChange("offlineAmountPaid", "");
+                      }
+                    }}
+                  >
+                    <option value="">Pay Later (₹0 collected now)</option>
+                    {SUPPORTED_PAYMENT_METHODS.map((m) => (
+                      <option key={m} value={m}>
+                        {getPaymentMethodLabel(m)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : null}
+
+              {form.confirmImmediately && (form.offlinePaymentMethod ?? "") !== "" ? (
+                <>
+                  <div className="field-group">
+                    <label htmlFor={`${idPrefix}-pay-amount`} className="field-label">
+                      Amount paid now (INR)
+                    </label>
+                    <input
+                      id={`${idPrefix}-pay-amount`}
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      max={evaluation.estimateSummary?.estimatedTotal ?? undefined}
+                      disabled={isBusy}
+                      className={`input${fieldErrors.offlinePayment ? " input-invalid" : ""}`}
+                      value={form.offlineAmountPaid ?? ""}
+                      onChange={(event) => onFieldChange("offlineAmountPaid", event.target.value)}
+                      placeholder="0.00"
+                    />
+                    {fieldErrors.offlinePayment ? (
+                      <span className="field-error" role="alert">
+                        {fieldErrors.offlinePayment}
+                      </span>
+                    ) : evaluation.estimateSummary && evaluation.estimateSummary.estimatedTotal !== null ? (
+                      <span className="field-hint">
+                        Remaining balance:{" "}
+                        <strong>
+                          {formatInr(
+                            Math.max(
+                              0,
+                              evaluation.estimateSummary.estimatedTotal -
+                                (Number(form.offlineAmountPaid || 0) || 0)
+                            )
+                          )}
+                        </strong>
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <div className="field-group">
+                    <label htmlFor={`${idPrefix}-pay-ref`} className="field-label">
+                      Receipt / UTR reference (optional)
+                    </label>
+                    <input
+                      id={`${idPrefix}-pay-ref`}
+                      type="text"
+                      maxLength={100}
+                      disabled={isBusy}
+                      className="input"
+                      value={form.offlinePaymentReference ?? ""}
+                      onChange={(event) =>
+                        onFieldChange("offlinePaymentReference", event.target.value)
+                      }
+                      placeholder="UPI / POS / Cash voucher #"
+                    />
+                  </div>
+                </>
+              ) : null}
+            </div>
+          </section>
+
           {/* 5. Pre-Submission Confirmation Summary & Pending Disclosure */}
           <section className="override-card" style={{ padding: "14px" }} aria-label="Booking summary">
             <div className="override-card-top" style={{ marginBottom: "8px" }}>
               <span className="field-label" style={{ margin: 0 }}>
                 4. Reservation Summary
               </span>
-              <span className="badge badge-gold">Initial Status: Pending</span>
+              <span className={`badge ${form.confirmImmediately ? "badge-success" : "badge-gold"}`}>
+                {form.confirmImmediately ? "Initial Status: Confirmed" : "Initial Status: Pending"}
+              </span>
             </div>
 
             <div className="ops-mobile-meta-grid">
@@ -1493,7 +1861,11 @@ export function StaffBookingCreateModalView({
             </Button>
             <Button type="submit" variant="primary" disabled={isBusy || !evaluation.isReadyToSubmit}>
               <CalendarPlus size={16} aria-hidden="true" />
-              {isBusy ? "Creating Booking..." : "Create Pending Booking"}
+              {isBusy
+                ? "Creating Booking..."
+                : form.confirmImmediately
+                  ? "Confirm Offline Booking"
+                  : "Create Pending Booking"}
             </Button>
           </div>
         </form>
@@ -1515,6 +1887,7 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
     onSubmit,
     onSearchCustomers = searchCustomers,
     onCreateCustomer = createWalkInCustomer,
+    onLookupCustomerByPhone = lookupCustomerByPhone,
     onCheckAvailability = fetchStaffAvailability,
     onLoadCategories,
   } = props;
@@ -1524,6 +1897,7 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
     createInitialStaffBookingCreateFormState(scope, branches)
   );
   const [selectedCustomer, setSelectedCustomer] = useState<CustomerSummary | null>(null);
+  const [phoneLookupNotice, setPhoneLookupNotice] = useState<string | null>(null);
   const [customerSearchQuery, setCustomerSearchQuery] = useState<string>("");
   const [customerResults, setCustomerResults] = useState<CustomerSummary[]>([]);
   const [customerPaginationTotal, setCustomerPaginationTotal] = useState<number | null>(null);
@@ -1629,6 +2003,7 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
     if (isOpen && !wasOpenRef.current) {
       setForm(createInitialStaffBookingCreateFormState(scope, branches));
       setSelectedCustomer(null);
+      setPhoneLookupNotice(null);
       setCustomerSearchQuery("");
       setCustomerResults([]);
       setCustomerPaginationTotal(null);
@@ -1814,6 +2189,15 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
           setCustomerResults(res.customers);
           setCustomerPaginationTotal(res.pagination.total);
           setCustomerSearching(false);
+
+          const cleanDigits = check.value.replace(/\D/g, "");
+          if (cleanDigits.length >= 10 && res.customers.length === 1) {
+            setSelectedCustomer(res.customers[0]);
+            setPhoneLookupNotice(
+              `Found existing customer ${res.customers[0].full_name} and auto-filled profile.`
+            );
+            setWalkInOpen(false);
+          }
         })
         .catch((err: unknown) => {
           if (
@@ -1973,8 +2357,31 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
     walkInInFlightRef.current = true;
     setWalkInSubmitting(true);
     try {
+      // Check phone number first so duplicate customer profiles are never created accidentally
+      try {
+        const phoneLookup = await onLookupCustomerByPhone(
+          evaluation.walkInValidation.payload.phone,
+          evaluation.walkInValidation.payload.phone_country ?? undefined
+        );
+        if (phoneLookup.customer) {
+          setSelectedCustomer(phoneLookup.customer);
+          setPhoneLookupNotice(
+            `Existing customer ${phoneLookup.customer.full_name} matched by phone and auto-filled.`
+          );
+          setWalkInOpen(false);
+          setWalkInForm(createInitialWalkInFormState());
+          setWalkInShowValidation(false);
+          setWalkInError(null);
+          onDismissServerError?.();
+          return;
+        }
+      } catch {
+        // Proceed cleanly to POST /customers if phone lookup is unavailable or unconfigured
+      }
+
       const createdCustomer = await onCreateCustomer(evaluation.walkInValidation.payload);
       setSelectedCustomer(createdCustomer);
+      setPhoneLookupNotice(null);
       setCustomerResults((prev) => [
         createdCustomer,
         ...prev.filter((item) => item.id !== createdCustomer.id),
@@ -2067,6 +2474,7 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
       availabilityConflictInvalidated={availabilityConflictInvalidated}
       showValidationErrors={showValidationErrors}
       localSubmitting={localSubmitting}
+      phoneLookupNotice={phoneLookupNotice}
       onFieldChange={handleFieldChange}
       onCustomerSearchQueryChange={(q) => {
         setCustomerSearchApiError(null);
@@ -2082,6 +2490,7 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
       onClearCustomer={() => {
         onDismissServerError?.();
         setSelectedCustomer(null);
+        setPhoneLookupNotice(null);
       }}
       onToggleWalkIn={(open) => {
         setWalkInShowValidation(false);

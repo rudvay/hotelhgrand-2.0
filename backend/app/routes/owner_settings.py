@@ -4,7 +4,12 @@ import hmac
 import secrets
 
 from flask import Blueprint, current_app, jsonify, request
-from flask_jwt_extended import decode_token, get_jwt
+from flask_jwt_extended import (
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+    get_jwt,
+)
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from sqlalchemy.exc import IntegrityError
 
@@ -12,7 +17,7 @@ from app.auth.decorators import get_current_user, owner_required
 from app.auth.validators import validate_email, validate_full_name, validate_password
 from app.extensions import db
 from app.models import User
-from app.routes.auth import _blocklist_token
+from app.routes.auth import _blocklist_token, _build_token_claims
 from app.routes.helpers import (
     check_rate_limit_buckets,
     clear_rate_limit_buckets,
@@ -25,8 +30,12 @@ from app.routes.helpers import (
 from app.services.email_service import (
     EmailDeliveryFailedError,
     EmailDeliveryNotConfiguredError,
+    SmtpConfigurationValidationError,
+    get_safe_smtp_status,
     is_email_delivery_configured,
     send_owner_email_verification,
+    send_smtp_test_email,
+    validate_and_save_smtp_settings,
 )
 
 owner_settings_bp = Blueprint(
@@ -152,6 +161,7 @@ def _serialize_owner_settings(user: User) -> dict:
         "pending_email": pending_email,
         "pending_email_expires_at": pending_expires_str,
         "email_delivery_configured": is_email_delivery_configured(),
+        "smtp": get_safe_smtp_status(),
     }
 
 
@@ -438,10 +448,18 @@ def verify_owner_email_change():
             409,
         )
 
+    claims = _build_token_claims(user)
+    identity = str(user.id)
+    new_access_token = create_access_token(identity=identity, additional_claims=claims)
+    new_refresh_token = create_refresh_token(identity=identity, additional_claims=claims)
+
     return (
         jsonify(
             {
                 "message": "Login email verified and updated successfully.",
+                "access_token": new_access_token,
+                "refresh_token": new_refresh_token,
+                "token_type": "Bearer",
                 "settings": _serialize_owner_settings(user),
             }
         ),
@@ -563,6 +581,85 @@ def change_owner_password():
             {
                 "message": "Password updated successfully. Please sign in again with your new password.",
                 "requires_relogin": True,
+            }
+        ),
+        200,
+    )
+
+
+@owner_settings_bp.route("/smtp", methods=["PUT"])
+@owner_required
+def update_owner_smtp_settings():
+    """Validate and save Owner SMTP configuration server-side without exposing secrets."""
+    user = get_current_user()
+    limit_err = _enforce_owner_settings_request_limit(user.id)
+    if limit_err is not None:
+        return limit_err
+
+    payload, err = get_json_body()
+    if err is not None:
+        return err
+
+    tamper_err = _reject_privilege_tamper(payload)
+    if tamper_err is not None:
+        return tamper_err
+
+    try:
+        smtp_status = validate_and_save_smtp_settings(payload, actor_user_id=user.id)
+    except SmtpConfigurationValidationError as exc:
+        return json_error("validation_error", str(exc), 400)
+    except OSError:
+        current_app.logger.exception("Failed to save Owner SMTP settings")
+        return json_error(
+            "storage_error",
+            "Unable to save SMTP configuration on server.",
+            503,
+        )
+
+    return (
+        jsonify(
+            {
+                "message": "SMTP configuration saved securely.",
+                "smtp": smtp_status,
+                "settings": _serialize_owner_settings(user),
+            }
+        ),
+        200,
+    )
+
+
+@owner_settings_bp.route("/smtp/test", methods=["POST"])
+@owner_required
+def test_owner_smtp_settings():
+    """Send a live test email to an explicit recipient using current saved SMTP settings."""
+    user = get_current_user()
+    limit_err = _enforce_owner_settings_request_limit(user.id)
+    if limit_err is not None:
+        return limit_err
+
+    payload, err = get_json_body()
+    if err is not None:
+        return err
+
+    tamper_err = _reject_privilege_tamper(payload)
+    if tamper_err is not None:
+        return tamper_err
+
+    recipient_email = payload.get("recipient_email")
+    try:
+        result = send_smtp_test_email(to_email=recipient_email, actor_name=user.full_name)
+    except SmtpConfigurationValidationError as exc:
+        return json_error("validation_error", str(exc), 400)
+    except EmailDeliveryNotConfiguredError as exc:
+        return json_error("email_delivery_not_configured", str(exc), 503)
+    except EmailDeliveryFailedError as exc:
+        return json_error("email_delivery_failed", str(exc), 502)
+
+    return (
+        jsonify(
+            {
+                "message": f"Test email sent successfully to {result['recipient_email']}.",
+                "result": result,
             }
         ),
         200,

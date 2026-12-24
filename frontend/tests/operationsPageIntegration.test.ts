@@ -4558,3 +4558,158 @@ test("Stage 3D.1: awaitTrackedReloadTasks awaits all tasks cleanly and aggregate
   );
   assert.equal(slowSettled, true);
 });
+
+test("OperationsDashboardView renders Details modal cleanly for both Owner and Manager scopes across loading, error, and booking data states", () => {
+  const ownerUser: AuthUser = {
+    id: 1,
+    full_name: "Owner Admin",
+    email: "owner@hotelhgrand.in",
+    phone: "+919000000001",
+    role: "owner",
+    branch_id: null,
+    is_active: true,
+    created_at: null,
+  };
+  const managerUser: AuthUser = {
+    id: 2,
+    full_name: "Hastinapuram Manager",
+    email: "mgr1@hotelhgrand.in",
+    phone: "+919000000002",
+    role: "branch_manager",
+    branch_id: 1,
+    is_active: true,
+    created_at: null,
+  };
+  const completedBooking: StaffBooking = {
+    ...SAMPLE_BOOKING,
+    id: 912,
+    booking_reference: "HGR-DONE-912",
+    status: "checked_out",
+    booking_source: "offline",
+    unit_rate: 899,
+    base_package_price: 899,
+    total_amount: 899,
+    payment_status: "paid",
+    paid_amount: 899,
+    outstanding_balance: 0,
+    actual_check_in_at: "2026-12-20T06:00:00Z",
+    actual_check_out_at: "2026-12-20T08:00:00Z",
+    room: {
+      id: 101,
+      room_number: "102",
+      floor: 2,
+      status: "cleaning",
+      is_ac: true,
+      category_id: 1,
+      category_name: "Deluxe AC",
+    },
+    guest: {
+      full_name: "Offline Completed Guest",
+      email: "offline.done@example.com",
+      phone: "+919876500001",
+    },
+  };
+
+  const baseProps = (actor: AuthUser, selectedBranchId: number | null, overrides: Record<string, unknown>) => ({
+    user: actor,
+    scope: resolveOperationsScope(actor, selectedBranchId),
+    branches: SAMPLE_BRANCHES,
+    branchesLoading: false,
+    branchesError: null,
+    onRetryBranches: () => {},
+    selectedBranchId,
+    onBranchChange: () => {},
+    kpiItems: [],
+    kpisLoading: false,
+    kpiWarning: null,
+    comparisonRows: [],
+    comparisonLoading: false,
+    comparisonError: null,
+    comparisonWarning: null,
+    onRetryComparison: () => {},
+    rooms: SAMPLE_ROOMS,
+    roomSummary: summarizeRoomOperationalStatuses(SAMPLE_ROOMS),
+    roomsLoading: false,
+    roomsError: null,
+    onRetryRooms: () => {},
+    busyRoomId: null,
+    roomStatusSuccess: null,
+    roomStatusError: null,
+    onUpdateRoomStatus: () => {},
+    onDismissRoomStatusSuccess: () => {},
+    onDismissRoomStatusError: () => {},
+    filters: EMPTY_BOOKING_FILTERS,
+    onFiltersChange: () => {},
+    onResetFilters: () => {},
+    onRefreshBookings: () => {},
+    dateRangeError: null,
+    bookingsData: {
+      bookings: [completedBooking],
+      pagination: { page: 1, limit: 20, total: 1, total_pages: 1 },
+    },
+    bookingsLoading: false,
+    bookingsError: null,
+    onRetryBookings: () => {},
+    onPageChange: () => {},
+    onSelectBooking: () => {},
+    onClearSelectedBooking: () => {},
+    onRefreshDashboard: () => {},
+    refreshingAny: false,
+    ...overrides,
+  });
+
+  // Owner sees Details modal with completed/offline booking details
+  const ownerModalHtml = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      null,
+      React.createElement(
+        OperationsDashboardView,
+        baseProps(ownerUser, null, {
+          inspectModalOpen: true,
+          inspectedBooking: completedBooking,
+        })
+      )
+    )
+  );
+  assert.match(ownerModalHtml, /Booking Inspection/);
+  assert.match(ownerModalHtml, /HGR-DONE-912/);
+  assert.match(ownerModalHtml, /Offline Completed Guest/);
+  assert.match(ownerModalHtml, /Category: Deluxe AC · Floor 2/);
+  assert.match(ownerModalHtml, /Package Rate:<\/strong> ₹899/);
+
+  // Manager sees loading & error states cleanly inside Details modal
+  const managerLoadingHtml = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      null,
+      React.createElement(
+        OperationsDashboardView,
+        baseProps(managerUser, 1, {
+          inspectModalOpen: true,
+          inspectModalLoading: true,
+          inspectedBooking: null,
+        })
+      )
+    )
+  );
+  assert.match(managerLoadingHtml, /Loading reservation details/);
+
+  const managerErrorHtml = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      null,
+      React.createElement(
+        OperationsDashboardView,
+        baseProps(managerUser, 1, {
+          inspectModalOpen: true,
+          inspectModalLoading: false,
+          inspectModalError: "You do not have access to this booking.",
+          inspectedBooking: null,
+        })
+      )
+    )
+  );
+  assert.match(managerErrorHtml, /Unable to load reservation details/);
+  assert.match(managerErrorHtml, /You do not have access to this booking\./);
+});

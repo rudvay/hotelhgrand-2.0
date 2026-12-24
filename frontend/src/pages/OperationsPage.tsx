@@ -5,6 +5,7 @@ import {
   Building2,
   CalendarCheck2,
   CalendarPlus,
+  Download,
   IndianRupee,
   RefreshCw,
   Users,
@@ -13,6 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, ButtonLink } from "../components/common/Button";
 import { ErrorState, LoadingState } from "../components/common/StateFeedback";
 import { BookingEditModal } from "../components/operations/BookingEditModal";
+import { BookingInspectModal } from "../components/operations/BookingInspectModal";
 import { StaffBookingCreateModal } from "../components/operations/StaffBookingCreateModal";
 import {
   BookingLifecycleActions,
@@ -52,6 +54,8 @@ import {
   confirmBooking,
   createBooking,
   createPayment,
+  downloadCustomersExcelExport,
+  fetchBooking,
   fetchBookingPayments,
   fetchBookings,
   fetchNotifications,
@@ -94,6 +98,7 @@ import {
   buildOwnerOperationsKpis,
   canFailPendingPayment,
   canManuallyUpdateRoomStatus,
+  countReservedAvailableRooms,
   getCancelBookingBlockReason,
   getCheckInBlockReason,
   getCheckOutBlockReason,
@@ -293,6 +298,9 @@ export function buildOperationsBookingQueryFilters(params: {
     branch_id: branchId,
     q: debouncedSearch.trim() || undefined,
     status: filters.status || undefined,
+    ...(filters.cancellation_initiator
+      ? { cancellation_initiator: filters.cancellation_initiator }
+      : {}),
     booking_type: filters.booking_type || undefined,
     booking_source: filters.booking_source || undefined,
     check_in_from: checkInFrom,
@@ -1084,11 +1092,15 @@ export async function executeCreateStaffBooking(
     return null;
   }
 
-  if (
-    typeof payload.room_id !== "number" ||
-    !Number.isSafeInteger(payload.room_id) ||
-    payload.room_id < 1
-  ) {
+  const hasRoomId =
+    typeof payload.room_id === "number" &&
+    Number.isSafeInteger(payload.room_id) &&
+    payload.room_id >= 1;
+  const hasCategoryId =
+    typeof payload.category_id === "number" &&
+    Number.isSafeInteger(payload.category_id) &&
+    payload.category_id >= 1;
+  if (!hasRoomId && !hasCategoryId) {
     const message = "Select an available room before creating a booking.";
     setSuccessMessage(null);
     setErrorMessage(message);
@@ -1140,7 +1152,17 @@ export async function executeCreateStaffBooking(
     onBookingCreated?.(createdBooking);
     setModalErrorMessage?.(null);
     setSuccessMessage(
-      `Pending booking ${createdBooking.booking_reference} created (${formatInr(createdBooking.total_amount)}). Confirm to lock the slot and record payments separately.`
+      createdBooking.status === "confirmed"
+        ? `Confirmed booking ${createdBooking.booking_reference} created (${formatInr(
+            createdBooking.total_amount
+          )}${
+            createdBooking.paid_amount && createdBooking.paid_amount > 0
+              ? ` · Paid ${formatInr(createdBooking.paid_amount)}`
+              : ""
+          }).`
+        : `Pending booking ${createdBooking.booking_reference} created (${formatInr(
+            createdBooking.total_amount
+          )}). Confirm to lock the slot and record payments separately.`
     );
     return { booking: createdBooking, refreshed: true };
   } catch (err) {
@@ -1193,13 +1215,16 @@ export async function executeCreateStaffBooking(
 export function resolveSelectedBookingWithLiveData(
   selectedBooking: StaffBooking | null,
   bookings: readonly StaffBooking[] | null | undefined,
-  rooms: readonly StaffRoom[] | null | undefined
+  rooms: readonly StaffRoom[] | null | undefined,
+  queueBookings?: readonly StaffBooking[] | null | undefined
 ): StaffBooking | null {
   if (!selectedBooking) {
     return null;
   }
   const refreshedBooking =
-    bookings?.find((item) => item.id === selectedBooking.id) ?? selectedBooking;
+    bookings?.find((item) => item.id === selectedBooking.id) ??
+    queueBookings?.find((item) => item.id === selectedBooking.id) ??
+    selectedBooking;
   const refreshedRoom = rooms?.find((room) => room.id === refreshedBooking.room_id);
   if (
     refreshedRoom &&
@@ -1850,9 +1875,11 @@ export interface OperationsDashboardViewProps {
   createModalOpen?: boolean;
   creatingBooking?: boolean;
   bookingCreateError?: string | null;
+  createdBookingReceipt?: StaffBooking | null;
   availabilityInvalidationKey?: number;
   onOpenCreateBooking?: () => void;
   onCloseCreateBooking?: () => void;
+  onDoneBookingReceipt?: () => void;
   onSubmitCreateBooking?: (payload: CreateBookingPayload) => void | Promise<void>;
   onDismissBookingCreateError?: () => void;
   onRefreshDashboard: () => void;
@@ -1867,12 +1894,22 @@ export interface OperationsDashboardViewProps {
   notificationsError?: string | null;
   busyNotificationId?: number | null;
   markingAllNotificationsRead?: boolean;
+  inspectingBookingId?: number | null;
+  inspectBookingError?: string | null;
+  onDismissInspectBookingError?: () => void;
   onToggleNotificationsUnreadOnly?: (val: boolean) => void;
   onNotificationTypeChange?: (val: DashboardNotificationType | "") => void;
   onRefreshNotifications?: () => void;
   onMarkNotificationRead?: (n: DashboardNotificationRecord) => void;
   onMarkAllNotificationsRead?: () => void;
   onInspectNotificationBooking?: (bookingId: number) => void;
+  inspectModalOpen?: boolean;
+  inspectModalLoading?: boolean;
+  inspectModalError?: string | null;
+  onRetryInspectModal?: () => void;
+  inspectedBooking?: StaffBooking | null;
+  onCloseInspectModal?: () => void;
+  onJumpToLifecycleFromInspect?: (booking: StaffBooking) => void;
   queueBookings?: readonly StaffBooking[];
   queueTab?: OperationalQueueTab;
   queueLoading?: boolean;
@@ -1891,6 +1928,8 @@ export interface OperationsDashboardViewProps {
   onOwnerFeedbackDateToChange?: (v: string) => void;
   onOwnerFeedbackResetFilters?: () => void;
   onRefreshOwnerFeedback?: () => void;
+  exportingCustomers?: boolean;
+  onExportCustomersExcel?: () => void;
 }
 
 export function OperationsDashboardView({
@@ -1965,9 +2004,11 @@ export function OperationsDashboardView({
   createModalOpen = false,
   creatingBooking = false,
   bookingCreateError = null,
+  createdBookingReceipt = null,
   availabilityInvalidationKey = 0,
   onOpenCreateBooking,
   onCloseCreateBooking,
+  onDoneBookingReceipt,
   onSubmitCreateBooking,
   onDismissBookingCreateError,
   onRefreshDashboard,
@@ -1982,12 +2023,22 @@ export function OperationsDashboardView({
   notificationsError = null,
   busyNotificationId = null,
   markingAllNotificationsRead = false,
+  inspectingBookingId = null,
+  inspectBookingError = null,
+  onDismissInspectBookingError,
   onToggleNotificationsUnreadOnly,
   onNotificationTypeChange,
   onRefreshNotifications,
   onMarkNotificationRead,
   onMarkAllNotificationsRead,
   onInspectNotificationBooking,
+  inspectModalOpen = false,
+  inspectModalLoading = false,
+  inspectModalError = null,
+  onRetryInspectModal,
+  inspectedBooking = null,
+  onCloseInspectModal,
+  onJumpToLifecycleFromInspect,
   queueBookings = [],
   queueTab = "arrivals",
   queueLoading = false,
@@ -2006,6 +2057,8 @@ export function OperationsDashboardView({
   onOwnerFeedbackDateToChange,
   onOwnerFeedbackResetFilters,
   onRefreshOwnerFeedback,
+  exportingCustomers = false,
+  onExportCustomersExcel,
 }: OperationsDashboardViewProps) {
   const selectedBranch = useMemo(
     () => branches.find((branch) => branch.id === scope.effectiveBranchId) ?? null,
@@ -2081,6 +2134,19 @@ export function OperationsDashboardView({
                 >
                   <CalendarPlus size={15} aria-hidden="true" />
                   Create Booking
+                </Button>
+              ) : null}
+              {(scope.isOwner || scope.isBranchManager) &&
+              !scope.missingAssignedBranch &&
+              onExportCustomersExcel ? (
+                <Button
+                  variant="gold"
+                  size="sm"
+                  onClick={onExportCustomersExcel}
+                  disabled={scope.missingAssignedBranch || exportingCustomers}
+                >
+                  <Download size={15} aria-hidden="true" />
+                  {exportingCustomers ? "Preparing Excel..." : "Download Customer Excel (.xlsx)"}
                 </Button>
               ) : null}
               <Button
@@ -2191,6 +2257,9 @@ export function OperationsDashboardView({
                 error={notificationsError}
                 busyNotificationId={busyNotificationId}
                 markingAllRead={markingAllNotificationsRead}
+                inspectingBookingId={inspectingBookingId}
+                inspectError={inspectBookingError}
+                onDismissInspectError={onDismissInspectBookingError}
                 onToggleUnreadOnly={onToggleNotificationsUnreadOnly}
                 onNotificationTypeChange={onNotificationTypeChange}
                 onRefresh={onRefreshNotifications}
@@ -2300,6 +2369,7 @@ export function OperationsDashboardView({
             ) : roomSummary ? (
               <RoomStatusStrip
                 summary={roomSummary}
+                reservedRooms={countReservedAvailableRooms(rooms)}
                 action={
                   <ButtonLink to="/manage/rooms" variant="secondary" size="sm">
                     Open Room Inventory
@@ -2445,6 +2515,23 @@ export function OperationsDashboardView({
           </div>
         ) : null}
 
+        <BookingInspectModal
+          isOpen={inspectModalOpen || Boolean(inspectedBooking)}
+          booking={inspectedBooking}
+          loading={inspectModalLoading}
+          error={inspectModalError}
+          onRetry={onRetryInspectModal}
+          bookingPayments={
+            bookingPayments && inspectedBooking && bookingPayments.booking_id === inspectedBooking.id
+              ? bookingPayments
+              : null
+          }
+          paymentsLoading={bookingPaymentsLoading}
+          paymentsError={bookingPaymentsError}
+          onClose={onCloseInspectModal ?? (() => {})}
+          onJumpToLifecycle={onJumpToLifecycleFromInspect}
+        />
+
         <BookingEditModal
           isOpen={Boolean(editingBooking)}
           booking={editingBooking}
@@ -2474,9 +2561,11 @@ export function OperationsDashboardView({
             branches={branches}
             isSubmitting={creatingBooking}
             serverError={bookingCreateError}
+            createdBookingReceipt={createdBookingReceipt}
             availabilityInvalidationKey={availabilityInvalidationKey}
             onDismissServerError={onDismissBookingCreateError}
             onClose={onCloseCreateBooking ?? (() => {})}
+            onDoneReceipt={onDoneBookingReceipt}
             onSubmit={onSubmitCreateBooking ?? (() => {})}
           />
         ) : null}
@@ -2501,6 +2590,7 @@ export function OperationsPage() {
   const [createModalOpen, setCreateModalOpen] = useState<boolean>(false);
   const [creatingBooking, setCreatingBooking] = useState<boolean>(false);
   const [bookingCreateError, setBookingCreateError] = useState<string | null>(null);
+  const [createdBookingReceipt, setCreatedBookingReceipt] = useState<StaffBooking | null>(null);
   const [availabilityInvalidationNonce, setAvailabilityInvalidationNonce] = useState<number>(0);
   const [editingBooking, setEditingBooking] = useState<StaffBooking | null>(null);
   const [bookingEditError, setBookingEditError] = useState<string | null>(null);
@@ -2528,10 +2618,20 @@ export function OperationsPage() {
   const [notificationTypeFilter, setNotificationTypeFilter] = useState<DashboardNotificationType | "">("");
   const [busyNotificationId, setBusyNotificationId] = useState<number | null>(null);
   const [markingAllNotificationsRead, setMarkingAllNotificationsRead] = useState<boolean>(false);
+  const [inspectingBookingId, setInspectingBookingId] = useState<number | null>(null);
+  const [inspectBookingError, setInspectBookingError] = useState<string | null>(null);
+  const [inspectedBooking, setInspectedBooking] = useState<StaffBooking | null>(null);
+  const [inspectModalOpen, setInspectModalOpen] = useState<boolean>(false);
+  const [inspectModalLoading, setInspectModalLoading] = useState<boolean>(false);
+  const [inspectModalError, setInspectModalError] = useState<string | null>(null);
+  const [inspectModalBookingId, setInspectModalBookingId] = useState<number | null>(null);
+  const inspectRequestIdRef = useRef<number>(0);
+  const inspectAbortControllerRef = useRef<AbortController | null>(null);
   const [queueTab, setQueueTab] = useState<OperationalQueueTab>("arrivals");
   const [ownerFeedbackRatingFilter, setOwnerFeedbackRatingFilter] = useState<number | null>(null);
   const [ownerFeedbackDateFrom, setOwnerFeedbackDateFrom] = useState<string>("");
   const [ownerFeedbackDateTo, setOwnerFeedbackDateTo] = useState<string>("");
+  const [exportingCustomers, setExportingCustomers] = useState<boolean>(false);
 
   const scope = useMemo(
     () => resolveOperationsScope(user, selectedBranchId),
@@ -2869,9 +2969,10 @@ export function OperationsPage() {
       resolveSelectedBookingWithLiveData(
         selectedBooking,
         bookingsState.data?.bookings,
-        activeRoomsList
+        activeRoomsList,
+        queueBookingsState.data?.bookings
       ),
-    [selectedBooking, bookingsState.data, activeRoomsList]
+    [selectedBooking, bookingsState.data, activeRoomsList, queueBookingsState.data]
   );
 
   useEffect(() => {
@@ -3093,9 +3194,21 @@ export function OperationsPage() {
       resolveSelectedBookingWithLiveData(
         editingBooking,
         bookingsState.data?.bookings ?? null,
-        activeRoomsList ?? null
+        activeRoomsList ?? null,
+        queueBookingsState.data?.bookings ?? null
       ),
-    [editingBooking, bookingsState.data, activeRoomsList]
+    [editingBooking, bookingsState.data, activeRoomsList, queueBookingsState.data]
+  );
+
+  const resolvedInspectedBooking = useMemo(
+    () =>
+      resolveSelectedBookingWithLiveData(
+        inspectedBooking,
+        null,
+        activeRoomsList ?? null,
+        null
+      ),
+    [inspectedBooking, activeRoomsList]
   );
 
   const handleBranchChange = useCallback(
@@ -3109,6 +3222,9 @@ export function OperationsPage() {
       setRoomStatusSuccess(null);
       setRoomStatusError(null);
       setSelectedBooking(null);
+      setInspectedBooking(null);
+      setInspectBookingError(null);
+      setInspectingBookingId(null);
       setCreateModalOpen(false);
       setBookingCreateError(null);
       setEditingBooking(null);
@@ -3212,6 +3328,11 @@ export function OperationsPage() {
         promise: branchMetricsState.reloadAsync(),
       });
     }
+    unreadNotificationsState.reload();
+    if (notificationsOpen) {
+      notificationsState.reload();
+    }
+    setAvailabilityInvalidationNonce((n) => n + 1);
     await awaitTrackedReloadTasks(tasks);
   }, [
     bookingsState.reloadAsync,
@@ -3224,6 +3345,9 @@ export function OperationsPage() {
     resolvedSelectedBooking,
     reloadBookingPaymentsAsync,
     branchMetricsState.reloadAsync,
+    unreadNotificationsState.reload,
+    notificationsOpen,
+    notificationsState.reload,
   ]);
 
   const reloadPaymentSyncedData = useCallback(() => {
@@ -3258,29 +3382,116 @@ export function OperationsPage() {
         setBusyRoomId,
         setSuccessMessage: setRoomStatusSuccess,
         setErrorMessage: setRoomStatusError,
-        reloadRooms: reloadSyncedRooms,
+        reloadRooms: async () => {
+          await reloadSyncedRooms();
+          bookingsState.reload();
+          bookingCountsState.reload();
+          if (scope.isOwner) {
+            branchMetricsState.reload();
+          }
+          unreadNotificationsState.reload();
+          if (notificationsOpen) {
+            notificationsState.reload();
+          }
+          setAvailabilityInvalidationNonce((n) => n + 1);
+        },
       });
     },
-    [scope, activeRoomsList, busyRoomId, reloadSyncedRooms]
+    [
+      scope,
+      activeRoomsList,
+      busyRoomId,
+      reloadSyncedRooms,
+      bookingsState,
+      bookingCountsState,
+      branchMetricsState,
+      unreadNotificationsState,
+      notificationsOpen,
+      notificationsState,
+    ]
   );
 
-  const handleSelectBooking = useCallback((booking: StaffBooking) => {
-    setLifecycleSuccess(null);
-    setLifecycleError(null);
-    setEditingBooking(null);
-    setBookingEditError(null);
-    setPaymentSuccess(null);
-    setPaymentError(null);
-    setSelectedBooking((prev) => {
-      const next = prev?.id === booking.id ? null : booking;
-      if (!next || next.id !== lastLoadedPaymentsBookingIdRef.current) {
-        bookingPaymentsRequestIdRef.current += 1;
-        setBookingPaymentsData(null);
-        setBookingPaymentsError(null);
+  const openBookingInspectionModal = useCallback(
+    async (bookingId: number, initialBooking: StaffBooking | null = null) => {
+      inspectAbortControllerRef.current?.abort();
+      const controller = new AbortController();
+      inspectAbortControllerRef.current = controller;
+      const requestId = ++inspectRequestIdRef.current;
+
+      setInspectBookingError(null);
+      setInspectingBookingId(bookingId);
+      setInspectModalBookingId(bookingId);
+      setInspectModalOpen(true);
+      setInspectModalLoading(true);
+      setInspectModalError(null);
+      setInspectedBooking(initialBooking);
+
+      if (initialBooking) {
+        setSelectedBooking(initialBooking);
+        if (initialBooking.id !== lastLoadedPaymentsBookingIdRef.current) {
+          bookingPaymentsRequestIdRef.current += 1;
+          setBookingPaymentsData(null);
+          setBookingPaymentsError(null);
+        }
       }
-      return next;
-    });
+
+      try {
+        const booking = await fetchBooking(bookingId, controller.signal);
+        if (controller.signal.aborted || requestId !== inspectRequestIdRef.current) {
+          return;
+        }
+        if (scope.isBranchManager && booking.branch_id !== scope.effectiveBranchId) {
+          const deniedMsg = "You can only inspect bookings belonging to your assigned branch.";
+          setInspectedBooking(null);
+          setInspectBookingError(deniedMsg);
+          setInspectModalError(deniedMsg);
+          return;
+        }
+        setSelectedBooking(booking);
+        setInspectedBooking(booking);
+        setInspectModalError(null);
+      } catch (err) {
+        if (
+          controller.signal.aborted ||
+          isAbortError(err) ||
+          requestId !== inspectRequestIdRef.current
+        ) {
+          return;
+        }
+        const message = extractErrorMessage(
+          err,
+          `Unable to retrieve booking #${bookingId}. Please verify access or retry.`
+        );
+        setInspectBookingError(message);
+        setInspectModalError(message);
+      } finally {
+        if (requestId === inspectRequestIdRef.current) {
+          setInspectModalLoading(false);
+          setInspectingBookingId(null);
+        }
+      }
+    },
+    [scope.isBranchManager, scope.effectiveBranchId]
+  );
+
+  useEffect(() => {
+    return () => {
+      inspectAbortControllerRef.current?.abort();
+    };
   }, []);
+
+  const handleSelectBooking = useCallback(
+    (booking: StaffBooking) => {
+      setLifecycleSuccess(null);
+      setLifecycleError(null);
+      setEditingBooking(null);
+      setBookingEditError(null);
+      setPaymentSuccess(null);
+      setPaymentError(null);
+      void openBookingInspectionModal(booking.id, booking);
+    },
+    [openBookingInspectionModal]
+  );
 
   const handleClearSelectedBooking = useCallback(() => {
     bookingPaymentsRequestIdRef.current += 1;
@@ -3408,6 +3619,7 @@ export function OperationsPage() {
       return;
     }
     setBookingCreateError(null);
+    setCreatedBookingReceipt(null);
     setCreateModalOpen(true);
   }, [scope.isOwner, scope.isBranchManager, scope.missingAssignedBranch]);
 
@@ -3416,6 +3628,7 @@ export function OperationsPage() {
       return;
     }
     setCreateModalOpen(false);
+    setCreatedBookingReceipt(null);
     setBookingCreateError(null);
   }, [creatingBooking]);
 
@@ -3448,8 +3661,8 @@ export function OperationsPage() {
         },
       });
       if (result !== null) {
-        setCreateModalOpen(false);
         setBookingCreateError(null);
+        setCreatedBookingReceipt(result.booking);
       }
     },
     [scope, busyBookingId, creatingBooking, reloadLifecycleSyncedData]
@@ -3549,6 +3762,7 @@ export function OperationsPage() {
     (next: BookingFilterState) => {
       const nonSearchChanged =
         next.status !== filters.status ||
+        (next.cancellation_initiator ?? "") !== (filters.cancellation_initiator ?? "") ||
         next.booking_type !== filters.booking_type ||
         next.booking_source !== filters.booking_source ||
         next.check_in_from !== filters.check_in_from ||
@@ -3660,24 +3874,41 @@ export function OperationsPage() {
 
   const handleInspectNotificationBooking = useCallback(
     async (bookingId: number) => {
-      const cached =
-        bookingsState.data?.bookings.find((b) => b.id === bookingId) ??
-        queueBookingsState.data?.bookings.find((b) => b.id === bookingId);
-      if (cached) {
-        setSelectedBooking(cached);
-        return;
-      }
-      try {
-        const res = await fetchBookings({ booking_id: bookingId, limit: 1 });
-        const found = res.bookings[0];
-        if (found) {
-          setSelectedBooking(found);
-        }
-      } catch {
-        // Handled cleanly without breaking notification feed
+      await openBookingInspectionModal(bookingId, null);
+    },
+    [openBookingInspectionModal]
+  );
+
+  const handleRetryInspectModal = useCallback(() => {
+    if (inspectModalBookingId !== null) {
+      void openBookingInspectionModal(inspectModalBookingId, inspectedBooking);
+    }
+  }, [inspectModalBookingId, inspectedBooking, openBookingInspectionModal]);
+
+  const handleCloseInspectModal = useCallback(() => {
+    inspectAbortControllerRef.current?.abort();
+    inspectAbortControllerRef.current = null;
+    inspectRequestIdRef.current += 1;
+    setInspectModalOpen(false);
+    setInspectModalLoading(false);
+    setInspectModalError(null);
+    setInspectModalBookingId(null);
+    setInspectingBookingId(null);
+    setInspectedBooking(null);
+  }, []);
+
+  const handleJumpToLifecycleFromInspect = useCallback(
+    (booking: StaffBooking) => {
+      setSelectedBooking(booking);
+      handleCloseInspectModal();
+      if (typeof document !== "undefined") {
+        window.requestAnimationFrame(() => {
+          const target = document.getElementById("ops-booking-lifecycle");
+          target?.scrollIntoView({ behavior: "smooth", block: "start" });
+        });
       }
     },
-    [bookingsState.data, queueBookingsState.data]
+    [handleCloseInspectModal]
   );
 
   const refreshingAny =
@@ -3689,6 +3920,38 @@ export function OperationsPage() {
     branchMetricsState.loading ||
     bookingsState.loading ||
     bookingPaymentsLoading;
+
+  const handleExportCustomersExcel = useCallback(async () => {
+    if ((!scope.isOwner && !scope.isBranchManager) || scope.missingAssignedBranch) {
+      return;
+    }
+    const targetBranchId = scope.isBranchManager ? scope.effectiveBranchId : selectedBranchId;
+    setExportingCustomers(true);
+    setLifecycleError(null);
+    setLifecycleSuccess(null);
+    try {
+      const blob = await downloadCustomersExcelExport(targetBranchId);
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = targetBranchId
+        ? `hotelhgrand-customers-branch-${targetBranchId}.xlsx`
+        : "hotelhgrand-customers-export.xlsx";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      setLifecycleSuccess("Customer & booking Excel workbook (.xlsx) downloaded.");
+    } catch (err) {
+      setLifecycleError(
+        err instanceof Error && err.message
+          ? err.message
+          : "Unable to export customer records to Excel."
+      );
+    } finally {
+      setExportingCustomers(false);
+    }
+  }, [scope.isOwner, scope.isBranchManager, scope.missingAssignedBranch, scope.effectiveBranchId, selectedBranchId]);
 
   return (
     <OperationsDashboardView
@@ -3766,9 +4029,14 @@ export function OperationsPage() {
       createModalOpen={createModalOpen}
       creatingBooking={creatingBooking}
       bookingCreateError={bookingCreateError}
+      createdBookingReceipt={createdBookingReceipt}
       availabilityInvalidationKey={availabilityInvalidationNonce}
       onOpenCreateBooking={handleOpenCreateBooking}
       onCloseCreateBooking={handleCloseCreateBooking}
+      onDoneBookingReceipt={() => {
+        setCreatedBookingReceipt(null);
+        setCreateModalOpen(false);
+      }}
       onSubmitCreateBooking={handleCreateBooking}
       onDismissBookingCreateError={() => setBookingCreateError(null)}
       onRefreshDashboard={handleRefreshDashboard}
@@ -3787,6 +4055,9 @@ export function OperationsPage() {
       notificationsError={notificationsState.error}
       busyNotificationId={busyNotificationId}
       markingAllNotificationsRead={markingAllNotificationsRead}
+      inspectingBookingId={inspectingBookingId}
+      inspectBookingError={inspectBookingError}
+      onDismissInspectBookingError={() => setInspectBookingError(null)}
       onToggleNotificationsUnreadOnly={setNotificationsUnreadOnly}
       onNotificationTypeChange={setNotificationTypeFilter}
       onRefreshNotifications={() => {
@@ -3802,6 +4073,13 @@ export function OperationsPage() {
       onInspectNotificationBooking={(bookingId) => {
         void handleInspectNotificationBooking(bookingId);
       }}
+      inspectModalOpen={inspectModalOpen}
+      inspectModalLoading={inspectModalLoading}
+      inspectModalError={inspectModalError}
+      onRetryInspectModal={handleRetryInspectModal}
+      inspectedBooking={resolvedInspectedBooking}
+      onCloseInspectModal={handleCloseInspectModal}
+      onJumpToLifecycleFromInspect={handleJumpToLifecycleFromInspect}
       queueBookings={queueBookingsState.data?.bookings ?? []}
       queueTab={queueTab}
       queueLoading={queueBookingsState.loading}
@@ -3827,6 +4105,14 @@ export function OperationsPage() {
         ownerFeedbackState.reload();
         ownerFeedbackSummaryState.reload();
       }}
+      exportingCustomers={exportingCustomers}
+      onExportCustomersExcel={
+        (scope.isOwner || scope.isBranchManager) && !scope.missingAssignedBranch
+          ? () => {
+              void handleExportCustomersExcel();
+            }
+          : undefined
+      }
     />
   );
 }

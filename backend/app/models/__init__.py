@@ -1,5 +1,11 @@
 from app.models.base import TimestampMixin, register_model_validators
-from app.models.booking import BOOKING_SOURCES, BOOKING_STATUSES, BOOKING_TYPES, Booking
+from app.models.booking import (
+    BOOKING_SOURCES,
+    BOOKING_STATUSES,
+    BOOKING_TYPES,
+    CANCELLATION_INITIATORS,
+    Booking,
+)
 from app.models.booking_idempotency_record import BookingIdempotencyRecord
 from app.models.branch import Branch
 from app.models.branch_pricing_rule import (
@@ -29,6 +35,11 @@ from app.models.expense import (
     EXPENSE_PAYMENT_METHODS,
     EXPENSE_TYPES,
     Expense,
+)
+from app.models.hotel_media_asset import (
+    MEDIA_SLOT_TYPES,
+    MEDIA_STORAGE_BACKENDS,
+    HotelMediaAsset,
 )
 from app.models.payment import (
     INVESTIGATION_STATUSES,
@@ -61,6 +72,7 @@ __all__ = [
     "BOOKING_STATUSES",
     "BOOKING_TYPES",
     "Booking",
+    "CANCELLATION_INITIATORS",
     "BookingIdempotencyRecord",
     "Branch",
     "BranchPricingRule",
@@ -71,9 +83,12 @@ __all__ = [
     "EXPENSE_PAYMENT_METHODS",
     "EXPENSE_TYPES",
     "Expense",
+    "HotelMediaAsset",
     "INVESTIGATION_STATUSES",
     "MAX_FEEDBACK_COMMENT_LENGTH",
     "MAX_FEEDBACK_RATING",
+    "MEDIA_SLOT_TYPES",
+    "MEDIA_STORAGE_BACKENDS",
     "MIN_FEEDBACK_RATING",
     "NOTIFICATION_TYPES",
     "PAYMENT_ATTEMPT_PROVIDERS",

@@ -80,17 +80,37 @@ const { HomePage } = await import("../src/pages/HomePage.tsx");
 const { HOTEL_BRAND_ASSETS, HOTEL_GALLERY_ITEMS, getBranchMedia, getCategoryRoomMedia } =
   await import("../src/utils/hotelMedia.ts");
 
-test("Four-gradient luxury hospitality palette tokens exist cleanly", () => {
+test("Classic Luxury Navy, Champagne Gold & Ivory palette tokens exist cleanly", () => {
   const varsCss = fs.readFileSync(path.join(SRC_ROOT, "styles/variables.css"), "utf8").toLowerCase();
-  for (const expectedHex of ["#080f2e", "#14245a", "#6848c7", "#a993ff", "#d9bd8a", "#f2eaf2"]) {
-    assert.ok(varsCss.includes(expectedHex), `Expected refined luxury palette token ${expectedHex} in variables.css`);
+  const globalCss = fs.readFileSync(path.join(SRC_ROOT, "styles/global.css"), "utf8").toLowerCase();
+  for (const expectedHex of [
+    "#142d4e",
+    "#1d3c62",
+    "#0b1628",
+    "#c5a46d",
+    "#b39159",
+    "#f1e8d8",
+    "#f6f4ef",
+    "#ffffff",
+    "#26384d",
+    "#292d32",
+    "#697586",
+    "#8993a1",
+    "#e3e6ea",
+    "#c8cfd8",
+    "#24734a",
+    "#a86d16",
+    "#b33b3b",
+    "#315e89",
+  ]) {
+    assert.ok(varsCss.includes(expectedHex), `Expected Classic Luxury token ${expectedHex} in variables.css`);
   }
-  for (const removedHex of ["#561c24", "#6d2932", "#4f46e5", "#0033ff"]) {
+  for (const removedHex of ["#080f2e", "#14245a", "#6848c7", "#a993ff", "#f2eaf2", "#561c24", "#4f46e5", "#0033ff"]) {
     assert.ok(!varsCss.includes(removedHex), `Old palette token ${removedHex} must not remain in variables.css`);
+    assert.ok(!globalCss.includes(removedHex), `Old palette token ${removedHex} must not remain in global.css`);
   }
-  assert.match(varsCss, /--gradient-1:/i);
-  assert.match(varsCss, /--gradient-4:/i);
-  assert.match(varsCss, /cormorant garamond/i);
+  assert.match(varsCss, /playfair display/i);
+  assert.match(varsCss, /--container-max:\s*1200px/i);
 });
 
 test("Downloaded Hotel H Grand images exist in public/assets and map accurately", () => {
@@ -133,10 +153,11 @@ test("Public Header and Footer expose clean Fit Song–inspired navigation witho
     )
   );
 
-  for (const label of ["Home", "About", "Rooms", "Facilities", "Gallery", "Contact", "Book Now"]) {
+  for (const label of ["Home", "About", "Branches", "Rooms", "Facilities", "Gallery", "Contact", "Book Now"]) {
     assert.ok(navHtml.includes(label), `Navbar missing public nav item: ${label}`);
   }
   assert.doesNotMatch(navHtml, /Our Branches/);
+  assert.doesNotMatch(navHtml, /Switch to dark theme/);
   assert.match(navHtml, /src="\/assets\/hotelhgrand-logo\.jpg"/);
 
   const footerHtml = renderToStaticMarkup(
@@ -161,6 +182,14 @@ test("HomePage removes Live Category Options by Branch & Our Branches sections c
   assert.match(html, /Experience Comfort\. Discover Luxury\./);
   assert.match(html, /Book Now/);
   assert.match(html, /Explore Rooms/);
+  assert.match(html, /Retrieve Booking/);
+  assert.match(homeSource, /Locations/);
+  assert.match(html, /Across Hyderabad/);
+  assert.match(html, /1h – 24h/);
+  assert.match(html, /AC &amp; Non-AC/);
+  assert.match(html, /2 Included · Max 4/);
+  assert.doesNotMatch(homeSource, /hero-media-frame/);
+  assert.doesNotMatch(homeSource, /Flexible Hourly Luxury in Hyderabad/);
   assert.match(html, /id="about"/);
   assert.match(html, /id="rooms"/);
   assert.match(html, /id="facilities"/);
@@ -170,6 +199,8 @@ test("HomePage removes Live Category Options by Branch & Our Branches sections c
   assert.doesNotMatch(html, /Our Branches/);
   assert.doesNotMatch(html, /Live Category Options by Branch/);
   assert.match(html, /Non-AC Rooms Only/);
+  assert.doesNotMatch(html, /\d+\s+rooms?\s+open/i);
+  assert.doesNotMatch(html, /rooms?\s+available/i);
   assert.doesNotMatch(html, /Room 10\d/);
   assert.ok(HOTEL_BRAND_ASSETS.heroBackdrop.startsWith("/assets/"));
 });

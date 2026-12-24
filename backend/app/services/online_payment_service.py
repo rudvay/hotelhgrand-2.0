@@ -37,6 +37,8 @@ from app.services.payment_gateway import (
     GatewayUpstreamError,
     PaymentGatewayAdapter,
     build_razorpay_adapter_from_config,
+    is_online_payments_enabled,
+    is_razorpay_gateway_configured,
 )
 
 INELIGIBLE_ONLINE_PAYMENT_STATUSES = ("cancelled", "no_show", "checked_out", "checked_in")
@@ -1097,6 +1099,16 @@ def initiate_or_resume_guest_order(
     adapter: PaymentGatewayAdapter | None = None,
 ) -> tuple[dict | None, int | None, tuple | None]:
     """Two-phase Transaction A -> lock-free Razorpay create_order -> Transaction B."""
+    if not is_online_payments_enabled(current_app.config):
+        return (
+            None,
+            None,
+            json_error(
+                "online_payments_paused",
+                "Online payments are currently paused pending gateway activation. No payment has been charged.",
+                503,
+            ),
+        )
     gw = adapter or build_razorpay_adapter_from_config(current_app.config)
     payload = client_payload if isinstance(client_payload, dict) else {}
 
@@ -1501,6 +1513,15 @@ def verify_guest_payment(
     adapter: PaymentGatewayAdapter | None = None,
 ) -> tuple[dict | None, tuple | None]:
     """Verify Razorpay Checkout signature + authoritative server capture status (Two-Phase)."""
+    if not is_online_payments_enabled(current_app.config):
+        return (
+            None,
+            json_error(
+                "online_payments_paused",
+                "Online payments are currently paused pending gateway activation.",
+                503,
+            ),
+        )
     gw = adapter or build_razorpay_adapter_from_config(current_app.config)
 
     raw_order_id = payload.get("razorpay_order_id")
@@ -1956,6 +1977,13 @@ def get_guest_payment_status(
         or (latest_attempt is not None and latest_attempt.attempt_status == "reconciling"),
         "latest_attempt": serialize_payment_attempt(latest_attempt) if latest_attempt else None,
         "attempts": [serialize_payment_attempt(a) for a in attempts],
+        "payments_enabled": is_online_payments_enabled(current_app.config),
+        "gateway_configured": is_razorpay_gateway_configured(current_app.config),
+        "gateway_environment": (
+            getattr(adapter, "environment", None)
+            or str(current_app.config.get("RAZORPAY_ENVIRONMENT", "test")).strip().lower()
+            or "test"
+        ),
         "retry_policy": _evaluate_retry_policy(booking, attempts),
     }, None
 
@@ -1968,6 +1996,16 @@ def process_razorpay_webhook(
     adapter: PaymentGatewayAdapter | None = None,
 ) -> tuple[dict | None, int | None, tuple | None]:
     """Verify signed Razorpay webhook and process idempotently under strict lock order."""
+    if not is_online_payments_enabled(current_app.config):
+        return (
+            None,
+            None,
+            json_error(
+                "online_payments_paused",
+                "Online payments are currently paused pending gateway activation.",
+                503,
+            ),
+        )
     gw = adapter or build_razorpay_adapter_from_config(current_app.config)
 
     try:

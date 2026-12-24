@@ -1,4 +1,4 @@
-import { BarChart3, Download, IndianRupee, Percent, RefreshCw, TrendingDown, TrendingUp } from "lucide-react";
+import { AlertTriangle, BarChart3, Download, IndianRupee, Percent, RefreshCw, TrendingDown, TrendingUp } from "lucide-react";
 import type { ProfitLossReportResponse, PublicBranch } from "../../types/api";
 import { formatInr } from "../../utils/format.ts";
 import { Button } from "../common/Button.tsx";
@@ -46,13 +46,19 @@ export function ProfitLossSection({
   onExportCsv,
 }: ProfitLossSectionProps) {
   const summary = report?.summary;
+  const hasReliableRevenue = Boolean(
+    summary &&
+      (summary.has_reliable_revenue ?? (summary.payment_count > 0 || summary.gross_revenue > 0))
+  );
   const kpiItems: OperationsKpiItem[] = [
     {
       id: "pl-net-revenue",
       label: "Collected Net Revenue",
-      value: summary ? formatInr(summary.net_revenue) : "—",
+      value: summary ? (hasReliableRevenue ? formatInr(summary.net_revenue) : "Revenue data required") : "—",
       description: summary
-        ? `Gross ${formatInr(summary.gross_revenue)} · Refunds ${formatInr(summary.total_refunded)}`
+        ? hasReliableRevenue
+          ? `Gross ${formatInr(summary.gross_revenue)} · Refunds ${formatInr(summary.total_refunded)}`
+          : "No collected payment revenue found for this period"
         : "Successfully collected payments minus refunds",
       accent: "navy",
       icon: <IndianRupee size={18} aria-hidden="true" />,
@@ -72,25 +78,48 @@ export function ProfitLossSection({
     {
       id: "pl-net-profit",
       label: "Net Profit / Loss",
-      value: summary ? formatInr(summary.net_profit_loss) : "—",
+      value: summary ? (hasReliableRevenue ? formatInr(summary.net_profit_loss) : "N/A (Revenue required)") : "—",
       description: summary
-        ? summary.is_profitable
-          ? "Net surplus after expenses"
-          : "Net deficit for selected period"
+        ? !hasReliableRevenue
+          ? "Cannot compute genuine profit/loss without collected revenue"
+          : summary.is_profitable
+            ? "Net surplus after expenses"
+            : "Net deficit for selected period"
         : "Net revenue minus total expenses",
       accent: "navy",
-      badgeLabel: summary ? (summary.is_profitable ? "Profit" : "Loss") : undefined,
-      badgeTone: summary ? (summary.is_profitable ? "positive" : "warning") : "neutral",
-      icon: summary && !summary.is_profitable ? <TrendingDown size={18} aria-hidden="true" /> : <TrendingUp size={18} aria-hidden="true" />,
+      badgeLabel: summary
+        ? !hasReliableRevenue
+          ? "Revenue Required"
+          : summary.is_profitable
+            ? "Profit"
+            : "Loss"
+        : undefined,
+      badgeTone: summary
+        ? !hasReliableRevenue
+          ? "neutral"
+          : summary.is_profitable
+            ? "positive"
+            : "warning"
+        : "neutral",
+      icon:
+        summary && hasReliableRevenue && !summary.is_profitable ? (
+          <TrendingDown size={18} aria-hidden="true" />
+        ) : (
+          <TrendingUp size={18} aria-hidden="true" />
+        ),
     },
     {
       id: "pl-margin",
       label: "Profit Margin",
-      value: formatMargin(summary?.profit_margin_percent),
+      value: hasReliableRevenue ? formatMargin(summary?.profit_margin_percent) : "—",
       description:
-        summary && summary.net_revenue <= 0
-          ? "Zero collected revenue in period"
-          : "Net Profit / Net Revenue",
+        !summary
+          ? "Net Profit / Net Revenue"
+          : !hasReliableRevenue
+            ? "Requires reliable collected revenue data"
+            : summary.net_revenue <= 0
+              ? "Zero net revenue in period"
+              : "Net Profit / Net Revenue",
       accent: "gold",
       icon: <Percent size={18} aria-hidden="true" />,
     },
@@ -200,6 +229,17 @@ export function ProfitLossSection({
         </section>
       ) : (
         <>
+          {summary && !hasReliableRevenue ? (
+            <div className="alert-banner alert-info" role="status">
+              <AlertTriangle size={18} aria-hidden="true" />
+              <div>
+                <strong>Reliable collected revenue data is required for Profit &amp; Loss calculation.</strong>{" "}
+                {summary.revenue_status_note ||
+                  "No verified collected payment revenue exists for the selected scope and dates. Revenue and net profit/loss are never fabricated from demo or estimated figures."}
+              </div>
+            </div>
+          ) : null}
+
           <OperationsKpiGrid columns={4} items={kpiItems} ariaLabel="Profit & Loss summary KPIs" />
 
           {!hasActivity ? (

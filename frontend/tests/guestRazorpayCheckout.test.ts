@@ -446,7 +446,7 @@ test("Razorpay Standard Checkout script loader and modal opener enforce official
   assert.equal(createdOptions!.order_id, "order_Rzp001");
   assert.equal(createdOptions!.amount, 120050);
   assert.equal(createdOptions!.currency, "INR");
-  assert.equal(createdOptions!.theme?.color, "#6848C7");
+  assert.equal(createdOptions!.theme?.color, "#142D4E");
   assert.equal(createdOptions!.prefill?.email, "ananya@example.com");
   assert.equal(verifiedFromCallback, false);
 
@@ -1211,4 +1211,12 @@ test("Stage 5B.2C.4C.2 approved retry policy: unlimited until check_in_at + 30m,
   assert.match(recHtml, /Check Payment Status/);
   assert.equal(recHtml.includes("Pay Now"), false);
   assert.equal(recHtml.includes("Retry Payment"), false);
+
+  // 4) Paused Razorpay gateway shows honest unavailable message & hides Pay Now
+  const pausedStatus = buildPaymentStatus({ gateway_configured: false });
+  const pausedHtml = renderPaymentView({ paymentStatus: pausedStatus });
+  assert.match(pausedHtml, /Online Payment Unavailable — Gateway Configuration Paused/);
+  assert.match(pausedHtml, /No payment has been charged/);
+  assert.equal(pausedHtml.includes("Pay Now"), false);
+  assert.match(pausedHtml, /View Booking Summary/);
 });

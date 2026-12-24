@@ -77,6 +77,7 @@ export interface ExpenseFilterState {
   category: string;
   expense_type: ExpenseType | "";
   branch_id: string;
+  payment_method?: string;
   date_from: string;
   date_to: string;
   sort_by: "expense_date" | "amount" | "created_at";
@@ -88,6 +89,7 @@ export const EMPTY_EXPENSE_FILTERS: ExpenseFilterState = {
   category: "",
   expense_type: "",
   branch_id: "",
+  payment_method: "",
   date_from: "",
   date_to: "",
   sort_by: "expense_date",
@@ -108,6 +110,7 @@ export function hasActiveExpenseFilters(filters: ExpenseFilterState): boolean {
       filters.category ||
       filters.expense_type ||
       filters.branch_id ||
+      filters.payment_method ||
       filters.date_from ||
       filters.date_to
   );
@@ -326,8 +329,9 @@ export function computeExpenseSummaryFromRecords(
   >();
   const monthMap = new Map<
     string,
-    { branchPaise: number; companyPaise: number; count: number }
+    { branchPaise: number; companyPaise: number; count: number; categoriesPaise: Record<string, number> }
   >();
+  const paymentMethodMap = new Map<string, { paise: number; count: number }>();
 
   for (const exp of records) {
     const paise = Math.round(exp.amount * 100);
@@ -338,9 +342,21 @@ export function computeExpenseSummaryFromRecords(
     catEntry.count += 1;
     categoryMap.set(exp.category, catEntry);
 
+    const pmName = (exp.payment_method ?? "").trim() || "Unspecified";
+    const pmEntry = paymentMethodMap.get(pmName) ?? { paise: 0, count: 0 };
+    pmEntry.paise += paise;
+    pmEntry.count += 1;
+    paymentMethodMap.set(pmName, pmEntry);
+
     const monthKey = exp.expense_date.slice(0, 7);
-    const mEntry = monthMap.get(monthKey) ?? { branchPaise: 0, companyPaise: 0, count: 0 };
+    const mEntry = monthMap.get(monthKey) ?? {
+      branchPaise: 0,
+      companyPaise: 0,
+      count: 0,
+      categoriesPaise: {},
+    };
     mEntry.count += 1;
+    mEntry.categoriesPaise[exp.category] = (mEntry.categoriesPaise[exp.category] ?? 0) + paise;
 
     if (exp.expense_type === "branch") {
       branchPaise += paise;
@@ -372,6 +388,52 @@ export function computeExpenseSummaryFromRecords(
   const companyPct =
     totalPaise > 0 ? Math.round((100 - branchPct) * 100) / 100 : 0;
 
+  const byCategory = Array.from(categoryMap.entries())
+    .map(([category, info]) => ({
+      category,
+      total_amount: info.paise / 100,
+      count: info.count,
+    }))
+    .sort((a, b) => b.total_amount - a.total_amount || a.category.localeCompare(b.category));
+
+  const byBranch = Array.from(branchMap.values())
+    .map((item) => ({
+      branch_id: item.branch_id,
+      branch_code: item.branch_code,
+      branch_name: item.branch_name,
+      city: item.city,
+      total_amount: item.paise / 100,
+      count: item.count,
+    }))
+    .sort((a, b) => b.total_amount - a.total_amount || a.branch_name.localeCompare(b.branch_name));
+
+  const byPaymentMethod = Array.from(paymentMethodMap.entries())
+    .map(([payment_method, info]) => ({
+      payment_method,
+      total_amount: info.paise / 100,
+      count: info.count,
+    }))
+    .sort((a, b) => b.total_amount - a.total_amount || a.payment_method.localeCompare(b.payment_method));
+
+  const sortedMonths = Array.from(monthMap.entries()).sort(([a], [b]) => a.localeCompare(b));
+  const monthlyTrend = sortedMonths.map(([month, info]) => ({
+    month,
+    label: formatMonthDisplayLabel(month),
+    branch_total: info.branchPaise / 100,
+    company_wide_total: info.companyPaise / 100,
+    total_amount: (info.branchPaise + info.companyPaise) / 100,
+    count: info.count,
+  }));
+
+  const monthlyCategoryMatrix = sortedMonths.map(([month, info]) => ({
+    month,
+    label: formatMonthDisplayLabel(month),
+    total_amount: (info.branchPaise + info.companyPaise) / 100,
+    categories: Object.fromEntries(
+      Object.entries(info.categoriesPaise).map(([cat, cPaise]) => [cat, cPaise / 100])
+    ),
+  }));
+
   return {
     currency: "INR",
     total_expenses: totalPaise / 100,
@@ -380,33 +442,17 @@ export function computeExpenseSummaryFromRecords(
     record_count: records.length,
     branch_record_count: branchCount,
     company_wide_record_count: companyCount,
-    by_category: Array.from(categoryMap.entries())
-      .map(([category, info]) => ({
-        category,
-        total_amount: info.paise / 100,
-        count: info.count,
-      }))
-      .sort((a, b) => b.total_amount - a.total_amount || a.category.localeCompare(b.category)),
-    by_branch: Array.from(branchMap.values())
-      .map((item) => ({
-        branch_id: item.branch_id,
-        branch_code: item.branch_code,
-        branch_name: item.branch_name,
-        city: item.city,
-        total_amount: item.paise / 100,
-        count: item.count,
-      }))
-      .sort((a, b) => b.total_amount - a.total_amount || a.branch_name.localeCompare(b.branch_name)),
-    monthly_trend: Array.from(monthMap.entries())
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([month, info]) => ({
-        month,
-        label: month,
-        branch_total: info.branchPaise / 100,
-        company_wide_total: info.companyPaise / 100,
-        total_amount: (info.branchPaise + info.companyPaise) / 100,
-        count: info.count,
-      })),
+    by_category: byCategory,
+    by_branch: byBranch,
+    by_payment_method: byPaymentMethod,
+    monthly_trend: monthlyTrend,
+    monthly_category_matrix: monthlyCategoryMatrix,
+    highlights: {
+      average_monthly_expense:
+        monthlyTrend.length > 0 ? Math.round((totalPaise / monthlyTrend.length)) / 100 : 0,
+      highest_spending_category: byCategory[0] ?? null,
+      highest_spending_branch: byBranch[0] ?? null,
+    },
     type_comparison: {
       branch_total: branchPaise / 100,
       company_wide_total: companyPaise / 100,
@@ -414,4 +460,17 @@ export function computeExpenseSummaryFromRecords(
       company_wide_percentage: companyPct,
     },
   };
+}
+
+function formatMonthDisplayLabel(monthKey: string): string {
+  const [yr, mo] = monthKey.split("-").map(Number);
+  if (!yr || !mo) {
+    return monthKey;
+  }
+  const dt = new Date(Date.UTC(yr, mo - 1, 1));
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "UTC",
+    month: "short",
+    year: "numeric",
+  }).format(dt);
 }

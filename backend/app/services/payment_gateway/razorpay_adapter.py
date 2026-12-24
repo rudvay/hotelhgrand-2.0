@@ -102,6 +102,7 @@ class RazorpayAdapter(PaymentGatewayAdapter):
         key_id: str = "",
         key_secret: str = "",
         webhook_secret: str = "",
+        configured_provider: str = RAZORPAY_PROVIDER,
         environment: str = "test",
         live_mode_approved: bool = False,
         unique_receipt: bool = False,
@@ -109,6 +110,7 @@ class RazorpayAdapter(PaymentGatewayAdapter):
         http_timeout_seconds: float = DEFAULT_RAZORPAY_HTTP_TIMEOUT_SECONDS,
         urlopen_fn=None,
     ) -> None:
+        self.configured_provider = (configured_provider or "").strip().lower()
         self.key_id = (key_id or "").strip()
         self.key_secret = (key_secret or "").strip()
         self.webhook_secret = (webhook_secret or "").strip()
@@ -124,6 +126,12 @@ class RazorpayAdapter(PaymentGatewayAdapter):
         self._urlopen = urlopen_fn or urllib.request.urlopen
 
     def _validate_environment_guard(self) -> None:
+        if self.configured_provider != RAZORPAY_PROVIDER:
+            raise GatewayConfigurationError(
+                "gateway_configuration_error",
+                "RAZORPAY_PROVIDER must be 'razorpay'.",
+                http_status=503,
+            )
         if self.environment not in ("test", "live"):
             raise GatewayConfigurationError(
                 "gateway_configuration_error",
@@ -140,6 +148,12 @@ class RazorpayAdapter(PaymentGatewayAdapter):
             raise GatewayConfigurationError(
                 "gateway_configuration_error",
                 "Live Razorpay key credentials are not permitted while RAZORPAY_ENVIRONMENT='test'.",
+                http_status=503,
+            )
+        if self.environment == "live" and self.key_id.startswith("rzp_test_"):
+            raise GatewayConfigurationError(
+                "gateway_configuration_error",
+                "Test Razorpay key credentials are not permitted while RAZORPAY_ENVIRONMENT='live'.",
                 http_status=503,
             )
 
@@ -646,6 +660,30 @@ class RazorpayAdapter(PaymentGatewayAdapter):
         )
 
 
+def is_online_payments_enabled(config: dict) -> bool:
+    """Return True only when the dedicated online-payments activation flag is explicitly enabled."""
+    raw = config.get("ONLINE_PAYMENTS_ENABLED", False)
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        return raw.strip().lower() in ("1", "true", "yes", "on")
+    return bool(raw)
+
+
+def is_razorpay_gateway_configured(config: dict) -> bool:
+    """Return True when online payments are explicitly enabled and Razorpay credentials (or a test override adapter) are valid."""
+    if not is_online_payments_enabled(config):
+        return False
+    if config.get("PAYMENT_GATEWAY_ADAPTER_OVERRIDE") is not None:
+        return True
+    adapter = build_razorpay_adapter_from_config(config)
+    try:
+        adapter._require_api_credentials()
+    except GatewayConfigurationError:
+        return False
+    return True
+
+
 def build_razorpay_adapter_from_config(config: dict) -> RazorpayAdapter:
     """Build a RazorpayAdapter from Flask app configuration (testable/monkeypatchable)."""
     override = config.get("PAYMENT_GATEWAY_ADAPTER_OVERRIDE")
@@ -656,6 +694,7 @@ def build_razorpay_adapter_from_config(config: dict) -> RazorpayAdapter:
         key_id=config.get("RAZORPAY_KEY_ID", ""),
         key_secret=config.get("RAZORPAY_KEY_SECRET", ""),
         webhook_secret=config.get("RAZORPAY_WEBHOOK_SECRET", ""),
+        configured_provider=config.get("RAZORPAY_PROVIDER", RAZORPAY_PROVIDER),
         environment=config.get("RAZORPAY_ENVIRONMENT", "test"),
         live_mode_approved=bool(config.get("RAZORPAY_LIVE_MODE_APPROVED", False)),
         unique_receipt=bool(config.get("RAZORPAY_USE_UNIQUE_RECEIPT", False)),

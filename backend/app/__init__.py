@@ -1,6 +1,7 @@
 
 import ipaddress
 import os
+import ssl
 from datetime import timedelta
 from pathlib import Path
 
@@ -25,7 +26,7 @@ _DEFAULT_DEV_CORS_ORIGINS: tuple[str, ...] = (
     "http://127.0.0.1:4173",
 )
 _LOCAL_DB_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
-_SUPPORTED_ENV_DB_DRIVERS: frozenset[str] = frozenset({"mysql+pymysql", "postgresql+psycopg"})
+_SUPPORTED_ENV_DB_DRIVERS: frozenset[str] = frozenset({"mysql+pymysql", "postgresql+pg8000"})
 _SUPPORTED_TEST_DB_DRIVERS: frozenset[str] = frozenset({"sqlite", "sqlite+pysqlite"})
 _SECURE_PG_SSLMODES: frozenset[str] = frozenset({"require", "verify-ca", "verify-full"})
 _VALID_PG_SSLMODES: frozenset[str] = frozenset(
@@ -295,8 +296,8 @@ def _normalize_database_url(raw_url: str, *, allow_sqlite: bool = False) -> URL:
         raise RuntimeError("Invalid DATABASE_URL format.")
 
     lowered_scheme = scheme.lower()
-    if lowered_scheme in ("postgres", "postgresql"):
-        rewritten = f"postgresql+psycopg://{rest}"
+    if lowered_scheme in ("postgres", "postgresql", "postgresql+psycopg"):
+        rewritten = f"postgresql+pg8000://{rest}"
     else:
         rewritten = cleaned
 
@@ -314,7 +315,7 @@ def _normalize_database_url(raw_url: str, *, allow_sqlite: bool = False) -> URL:
     if driver not in allowed:
         raise RuntimeError(
             f"Unsupported database dialect {parsed.drivername!r}. "
-            "Supported dialects: 'mysql+pymysql' and 'postgresql+psycopg'."
+            "Supported dialects: 'mysql+pymysql' and 'postgresql+pg8000'."
         )
 
     if driver not in _SUPPORTED_TEST_DB_DRIVERS:
@@ -327,7 +328,7 @@ def _normalize_database_url(raw_url: str, *, allow_sqlite: bool = False) -> URL:
 
 def _apply_postgresql_ssl(parsed_url: URL) -> URL:
     """Enforce SSL for remote PostgreSQL URLs while respecting explicit stronger verification modes."""
-    if (parsed_url.drivername or "").strip().lower() != "postgresql+psycopg":
+    if (parsed_url.drivername or "").strip().lower() != "postgresql+pg8000":
         return parsed_url
 
     host = (parsed_url.host or "").strip().lower()
@@ -363,6 +364,47 @@ def _apply_postgresql_ssl(parsed_url: URL) -> URL:
     return parsed_url.set(query=query)
 
 
+def _build_pg8000_ssl_context(
+    sslmode: str | None,
+    sslrootcert: str | None = None,
+) -> ssl.SSLContext | None:
+    """Map PostgreSQL sslmode/sslrootcert settings to a pure-Python ssl.SSLContext for pg8000."""
+    if not sslmode or sslmode in ("disable", "allow"):
+        return None
+
+    cafile = sslrootcert.strip() if isinstance(sslrootcert, str) and sslrootcert.strip() else None
+    if sslmode == "verify-full":
+        ctx = ssl.create_default_context(cafile=cafile)
+        ctx.check_hostname = True
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        return ctx
+
+    if sslmode == "verify-ca" or (sslmode == "require" and cafile is not None):
+        ctx = ssl.create_default_context(cafile=cafile)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        return ctx
+
+    # Matches libpq sslmode=require / prefer without explicit CA bundle: enforce TLS 1.2+ transport encryption.
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
+def _strip_pg8000_ssl_query_params(parsed_url: URL) -> URL:
+    """Remove libpq-only SSL query keys because PGDialect_pg8000 forwards url.query directly to pg8000.connect."""
+    if (parsed_url.drivername or "").strip().lower() != "postgresql+pg8000":
+        return parsed_url
+    query = dict(parsed_url.query)
+    if "sslmode" not in query and "sslrootcert" not in query:
+        return parsed_url
+    query.pop("sslmode", None)
+    query.pop("sslrootcert", None)
+    return parsed_url.set(query=query)
+
+
 def _build_database_engine_options(
     parsed_url: URL,
     user_options: dict | None = None,
@@ -393,21 +435,27 @@ def _build_database_engine_options(
         options["pool_recycle"] = pool_recycle
         options["pool_timeout"] = pool_timeout
 
-    connect_args: dict = {"connect_timeout": connect_timeout}
-    if driver == "postgresql+psycopg":
+    if driver == "postgresql+pg8000":
         pooler_mode = (os.getenv("DB_POOLER_MODE") or "auto").strip().lower() or "auto"
         if pooler_mode not in _VALID_DB_POOLER_MODES:
             raise RuntimeError(
                 f"Invalid DB_POOLER_MODE {pooler_mode!r}. "
                 "Expected 'auto', 'session', 'transaction', or 'direct'."
             )
-        is_transaction_pooler = (
-            pooler_mode == "transaction"
-            or (pooler_mode == "auto" and parsed_url.port == 6543)
-        )
-        if is_transaction_pooler:
-            # Supavisor transaction pooling multiplexes backend connections per transaction.
-            connect_args["prepare_threshold"] = None
+        # pg8000 executes queries via simple/unnamed extended protocol (no server-side prepared statement cache),
+        # which stays compatible with Supavisor session (5432) and transaction (6543) poolers alike.
+        connect_args: dict = {"timeout": connect_timeout}
+        raw_sslmode = parsed_url.query.get("sslmode")
+        if isinstance(raw_sslmode, (list, tuple)):
+            raw_sslmode = raw_sslmode[0] if raw_sslmode else None
+        raw_sslrootcert = parsed_url.query.get("sslrootcert")
+        if isinstance(raw_sslrootcert, (list, tuple)):
+            raw_sslrootcert = raw_sslrootcert[0] if raw_sslrootcert else None
+        ssl_context = _build_pg8000_ssl_context(raw_sslmode, raw_sslrootcert)
+        if ssl_context is not None:
+            connect_args["ssl_context"] = ssl_context
+    else:
+        connect_args = {"connect_timeout": connect_timeout}
 
     if user_options:
         user_copy = dict(user_options)
@@ -440,9 +488,11 @@ def _resolve_database_settings(
         if driver in _SUPPORTED_TEST_DB_DRIVERS:
             return str(raw_uri), _build_database_engine_options(parsed_url, user_engine_options)
         resolved_url = _apply_postgresql_ssl(parsed_url)
+        engine_options = _build_database_engine_options(resolved_url, user_engine_options)
+        final_url = _strip_pg8000_ssl_query_params(resolved_url)
         return (
-            resolved_url.render_as_string(hide_password=False),
-            _build_database_engine_options(resolved_url, user_engine_options),
+            final_url.render_as_string(hide_password=False),
+            engine_options,
         )
 
     raw_database_url = (os.getenv("DATABASE_URL") or "").strip()
@@ -474,9 +524,11 @@ def _resolve_database_settings(
             database=os.getenv("DB_NAME"),
         )
 
+    engine_options = _build_database_engine_options(resolved_url, user_engine_options)
+    final_url = _strip_pg8000_ssl_query_params(resolved_url)
     return (
-        resolved_url.render_as_string(hide_password=False),
-        _build_database_engine_options(resolved_url, user_engine_options),
+        final_url.render_as_string(hide_password=False),
+        engine_options,
     )
 
 
@@ -527,6 +579,12 @@ def create_app(test_config: dict | None = None):
     app.config["UNPAID_BOOKING_GRACE_MINUTES"] = int(
         os.getenv("UNPAID_BOOKING_GRACE_MINUTES", "30")
     )
+    app.config["ONLINE_PAYMENTS_ENABLED"] = _parse_bool_env(
+        os.getenv("ONLINE_PAYMENTS_ENABLED"), default=False
+    )
+    app.config["RAZORPAY_PROVIDER"] = (
+        os.getenv("RAZORPAY_PROVIDER", "razorpay").strip().lower() or "razorpay"
+    )
     app.config["RAZORPAY_ENVIRONMENT"] = (
         os.getenv("RAZORPAY_ENVIRONMENT", "test").strip().lower() or "test"
     )
@@ -562,6 +620,16 @@ def create_app(test_config: dict | None = None):
     app.config["EXPENSE_RECEIPT_MAX_BYTES"] = int(
         os.getenv("EXPENSE_RECEIPT_MAX_BYTES", str(5 * 1024 * 1024))
     )
+    app.config["MEDIA_UPLOAD_DIR"] = os.getenv(
+        "MEDIA_UPLOAD_DIR",
+        str(Path(app.instance_path) / "uploads" / "hotel_media"),
+    )
+    app.config["MEDIA_MAX_BYTES"] = int(
+        os.getenv("MEDIA_MAX_BYTES", str(5 * 1024 * 1024))
+    )
+    app.config["CLOUDINARY_CLOUD_NAME"] = os.getenv("CLOUDINARY_CLOUD_NAME", "").strip()
+    app.config["CLOUDINARY_API_KEY"] = os.getenv("CLOUDINARY_API_KEY", "").strip()
+    app.config["CLOUDINARY_API_SECRET"] = os.getenv("CLOUDINARY_API_SECRET", "").strip()
     app.config["SMTP_HOST"] = os.getenv("SMTP_HOST", "")
     app.config["SMTP_PORT"] = int(os.getenv("SMTP_PORT", "587"))
     app.config["SMTP_FROM_EMAIL"] = os.getenv("SMTP_FROM_EMAIL", "")
@@ -769,6 +837,7 @@ def create_app(test_config: dict | None = None):
         expenses_bp,
         feedback_bp,
         finance_bp,
+        media_bp,
         notifications_bp,
         owner_settings_bp,
         payments_bp,
@@ -789,6 +858,7 @@ def create_app(test_config: dict | None = None):
     app.register_blueprint(expenses_bp)
     app.register_blueprint(feedback_bp)
     app.register_blueprint(finance_bp)
+    app.register_blueprint(media_bp)
     app.register_blueprint(notifications_bp)
     app.register_blueprint(owner_settings_bp)
     app.register_blueprint(payments_bp)

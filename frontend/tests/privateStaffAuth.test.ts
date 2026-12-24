@@ -464,10 +464,10 @@ test("Customer registration and login routes/UI are removed while staff routes r
   assert.match(customerOpsHtml, /Access Restricted/);
   assert.doesNotMatch(customerOpsHtml, /Operations Secret/);
 
-  // Staff role keeps full desktop/mobile Operations + Manage Rooms nav and branch badge
+  // Staff role keeps full desktop/mobile Operations + Manage Rooms + Media nav and branch badge
   assert.deepEqual(
     getNavItemsForRole(true).map((item) => item.to),
-    ["/", "/branches", "/categories", "/manage/operations", "/manage/rooms"]
+    ["/", "/branches", "/categories", "/manage/operations", "/manage/rooms", "/manage/media"]
   );
   const staffNavHtml = renderWithAuthContext(
     MANAGER_USER,
@@ -510,4 +510,51 @@ test("Retained validation utilities support staff login and reusable guest conta
   assert.equal(validateContactPhone("4155550100", "US").e164, "+14155550100");
   assert.match(validateContactPhone("9876543210").error ?? "", /country/i);
   assert.equal(validateContactPhone("123").error, "Please provide a valid phone number.");
+});
+
+test("Per-session token storage isolates simultaneous Owner and Manager tabs", async () => {
+  const { setStoredTokens } = await import("../src/services/api.ts");
+  const tab1Session = new Map<string, string>();
+  const sharedLocal = new Map<string, string>();
+  const mkStorage = (map: Map<string, string>): Storage => ({
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    key: (i: number) => Array.from(map.keys())[i] ?? null,
+    getItem: (key: string) => map.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      map.set(key, value);
+    },
+    removeItem: (key: string) => {
+      map.delete(key);
+    },
+  });
+
+  // Tab 1 (Owner) writes to sessionStorage; shared localStorage across tabs stays clean
+  (globalThis as unknown as { window?: unknown }).window = {
+    sessionStorage: mkStorage(tab1Session),
+    localStorage: mkStorage(sharedLocal),
+  };
+  setStoredTokens({ access_token: "owner-tab-access", refresh_token: "owner-tab-refresh" });
+  assert.equal(sharedLocal.size, 0);
+  assert.equal(getStoredTokens()?.access_token, "owner-tab-access");
+
+  // Tab 2 (Manager) has its own sessionStorage and clears on logout without touching Tab 1
+  const tab2Session = new Map<string, string>();
+  (globalThis as unknown as { window?: unknown }).window = {
+    sessionStorage: mkStorage(tab2Session),
+    localStorage: mkStorage(sharedLocal),
+  };
+  setStoredTokens({ access_token: "mgr-tab-access", refresh_token: "mgr-tab-refresh" });
+  assert.equal(getStoredTokens()?.access_token, "mgr-tab-access");
+  clearStoredTokens();
+  assert.equal(getStoredTokens(), null);
+
+  // Switch back to Tab 1 -> Owner token remains completely intact
+  (globalThis as unknown as { window?: unknown }).window = {
+    sessionStorage: mkStorage(tab1Session),
+    localStorage: mkStorage(sharedLocal),
+  };
+  assert.equal(getStoredTokens()?.access_token, "owner-tab-access");
 });

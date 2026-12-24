@@ -15,6 +15,8 @@ import type {
   PublicCategoryDetailResponse,
   PublicGuestFeedbackStateResponse,
   PublicRoom,
+  RetrieveGuestBookingPayload,
+  RetrieveGuestBookingResponse,
   SubmitGuestFeedbackPayload,
   SubmitGuestFeedbackResponse,
   VerifyGuestPaymentPayload,
@@ -362,4 +364,15 @@ export async function submitPublicGuestFeedback(
       signal,
     }
   );
+}
+
+/** Retrieve a booking and scoped guest token after matching booking reference, email, and phone. */
+export async function retrievePublicGuestBooking(
+  payload: RetrieveGuestBookingPayload,
+  signal?: AbortSignal
+): Promise<RetrieveGuestBookingResponse> {
+  return apiPost<RetrieveGuestBookingResponse>("/public/bookings/retrieve", payload, {
+    auth: false,
+    signal,
+  });
 }

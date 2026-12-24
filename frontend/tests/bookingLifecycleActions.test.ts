@@ -626,4 +626,46 @@ test("BookingLifecycleActionsView supports Confirm, Edit, Cancel with reason + d
     })
   );
   assert.match(busyConfirmedHtml, /disabled=""[^>]*>.*Mark No-Show<\/button>/);
+
+  // 6. Stage 2: Cancellation dialog shows booking summary & cancelled banner shows actor + timestamp
+  const cancelledBooking: StaffBooking = {
+    ...confirmedBooking,
+    id: 302,
+    status: "cancelled",
+    cancellation_reason: "Guest flight delayed",
+    cancelled_at: "2026-12-23T11:30:00Z",
+    cancelled_by_user: { id: 9, full_name: "Hastinapuram Manager", role: "branch_manager" },
+  };
+  const cancelledHtml = renderToStaticMarkup(
+    React.createElement(BookingLifecycleActions, {
+      booking: cancelledBooking,
+      busyBookingId: null,
+      onCheckIn: () => {},
+      onCheckOut: () => {},
+    })
+  );
+  assert.match(cancelledHtml, /Guest flight delayed/);
+  assert.match(cancelledHtml, /Hastinapuram Manager/);
+  assert.doesNotMatch(cancelledHtml, /Cancel Booking/);
+  assert.doesNotMatch(cancelledHtml, />Check In</);
+
+  // Auto-cancelled booking displays grace-period reason and never opens Cancel dialog even if requested
+  const autoCancelledTree = BookingLifecycleActionsView({
+    booking: {
+      ...cancelledBooking,
+      cancellation_reason: "Automatically cancelled: unpaid booking exceeded 30-minute check-in grace period.",
+      cancelled_by_user: null,
+    },
+    busyBookingId: null,
+    onCheckIn: () => {},
+    onCheckOut: () => {},
+    pendingAction: "cancel",
+    onRequestAction: () => {},
+    onConfirmAction: () => {},
+    onCancelAction: () => {},
+  });
+  const autoCancelledHtml = renderToStaticMarkup(autoCancelledTree);
+  assert.match(autoCancelledHtml, /Automatically cancelled: unpaid booking exceeded 30-minute/);
+  assert.doesNotMatch(autoCancelledHtml, /Confirm Cancellation/);
+  assert.doesNotMatch(autoCancelledHtml, /Cancel Booking/);
 });

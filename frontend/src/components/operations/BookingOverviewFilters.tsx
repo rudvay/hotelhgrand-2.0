@@ -1,6 +1,11 @@
 import { RefreshCw, X } from "lucide-react";
 import type { FormEvent } from "react";
-import type { BookingSource, BookingStatus, BookingType } from "../../types/api";
+import type {
+  BookingSource,
+  BookingStatus,
+  BookingType,
+  CancellationInitiator,
+} from "../../types/api";
 import {
   getBookingSourceLabel,
   getBookingStatusLabel,
@@ -11,6 +16,7 @@ import { Button } from "../common/Button.tsx";
 export interface BookingFilterState {
   q: string;
   status: BookingStatus | "";
+  cancellation_initiator?: CancellationInitiator | "";
   booking_type: BookingType | "";
   booking_source: BookingSource | "";
   check_in_from: string;
@@ -20,11 +26,19 @@ export interface BookingFilterState {
 export const EMPTY_BOOKING_FILTERS: BookingFilterState = {
   q: "",
   status: "",
+  cancellation_initiator: "",
   booking_type: "",
   booking_source: "",
   check_in_from: "",
   check_in_to: "",
 };
+
+const CANCELLATION_INITIATOR_OPTIONS: readonly { value: CancellationInitiator; label: string }[] = [
+  { value: "customer", label: "Customer" },
+  { value: "manager", label: "Branch Manager" },
+  { value: "owner", label: "Owner" },
+  { value: "system", label: "Automated System" },
+];
 
 const BOOKING_STATUS_OPTIONS: readonly BookingStatus[] = [
   "pending",
@@ -43,6 +57,7 @@ export function hasActiveBookingFilters(filters: BookingFilterState): boolean {
   return Boolean(
     filters.q.trim() ||
       filters.status ||
+      filters.cancellation_initiator ||
       filters.booking_type ||
       filters.booking_source ||
       filters.check_in_from ||
@@ -221,7 +236,52 @@ export function BookingOverviewFilters({
         />
       </div>
 
+      <div className="field-group">
+        <label className="field-label" htmlFor={`${idPrefix}-cancel-initiator`}>
+          Cancelled by
+        </label>
+        <select
+          id={`${idPrefix}-cancel-initiator`}
+          name="cancellation_initiator"
+          className="select"
+          value={value.cancellation_initiator ?? ""}
+          disabled={disabled}
+          onChange={(event) => {
+            const nextInitiator = event.target.value as CancellationInitiator | "";
+            onChange({
+              ...value,
+              status: nextInitiator ? "cancelled" : value.status,
+              cancellation_initiator: nextInitiator,
+            });
+          }}
+        >
+          <option value="">All initiators</option>
+          {CANCELLATION_INITIATOR_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+      </div>
+
       <div className="ops-filter-actions">
+        <Button
+          type="button"
+          variant={value.status === "cancelled" ? "gold" : "secondary"}
+          size="sm"
+          onClick={() =>
+            onChange({
+              ...value,
+              status: value.status === "cancelled" ? "" : "cancelled",
+              cancellation_initiator:
+                value.status === "cancelled" ? "" : value.cancellation_initiator ?? "",
+            })
+          }
+          disabled={disabled}
+        >
+          {value.status === "cancelled" ? "Showing Cancelled History" : "Cancelled History"}
+        </Button>
+
         <Button
           type="button"
           variant="ghost"

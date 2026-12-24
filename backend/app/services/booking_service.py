@@ -5,6 +5,7 @@ import uuid
 from datetime import date, datetime, time, timedelta, timezone
 
 from flask import current_app
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import selectinload
 
@@ -17,6 +18,7 @@ from app.auth.guest_tokens import (
 )
 from app.auth.validators import (
     build_legacy_exact_phone_candidates,
+    normalize_email,
     parse_and_normalize_phone,
     parse_legacy_phone_strict,
     validate_email,
@@ -44,7 +46,7 @@ _UUID_V4_RE = re.compile(
 )
 GUEST_CONTACT_UNAVAILABLE_MESSAGE = (
     "Unable to proceed with the provided contact details. "
-    "Please verify your email and phone number or contact the hotel front desk."
+    "Please verify your name, email address, and phone number or contact the hotel front desk."
 )
 
 
@@ -538,7 +540,7 @@ def find_users_matching_canonical_phone(
     exact_candidates = build_legacy_exact_phone_candidates(canonical_phone)
     if exact_candidates:
         legacy_stmt = db.select(User).where(
-            User.phone_e164.is_(None),
+            or_(User.phone_e164.is_(None), User.phone_e164 == ""),
             User.phone.in_(exact_candidates),
         )
         if exclude_user_id is not None:
@@ -556,7 +558,7 @@ def find_users_matching_canonical_phone(
         if extra_user.phone_e164 == canonical_phone:
             matches_by_id[extra_user.id] = extra_user
             continue
-        if extra_user.phone_e164 is None and extra_user.phone:
+        if (extra_user.phone_e164 is None or extra_user.phone_e164 == "") and extra_user.phone:
             parsed_legacy, reason = parse_legacy_phone_strict(extra_user.phone, default_region=None)
             if reason == "ok" and parsed_legacy == canonical_phone:
                 matches_by_id[extra_user.id] = extra_user
@@ -573,12 +575,16 @@ def resolve_or_create_guest_customer(
     branch_id: int | None = None,
     room_id: int | None = None,
 ) -> tuple[User | None, tuple | None]:
-    """Reuse an eligible passwordless guest only or create a new passwordless guest.
+    """Resolve an eligible customer or create a new passwordless guest record.
 
-    Matches canonical phone_e164 first, then bounded exact '+' legacy formats strictly.
-    Never links to password-protected, staff, or inactive accounts, never infers India for
-    unprefixed historical phone rows, and never merges conflicting legacy records.
+    Allows first-time and repeat public bookings as well as contact detail updates
+    (new phone or new email) across any prior booking status, while protecting
+    staff/inactive/password-protected accounts from unauthenticated public use.
     """
+    normalized_email = normalize_email(email)
+    if not normalized_email:
+        return None, json_error("validation_error", "Email is required.", 400)
+
     canonical_phone, phone_err = parse_and_normalize_phone(
         phone,
         phone_country=phone_country,
@@ -587,59 +593,84 @@ def resolve_or_create_guest_customer(
     if phone_err is not None or canonical_phone is None:
         return None, json_error("validation_error", phone_err or "Please provide a valid phone number.", 400)
 
-    email_user = db.session.execute(
-        db.select(User).where(User.email == email)
-    ).scalar_one_or_none()
-    phone_matches = find_users_matching_canonical_phone(
-        canonical_phone,
-        candidate_users=(email_user,),
+    email_matches = (
+        db.session.execute(
+            db.select(User)
+            .where(db.func.lower(db.func.trim(User.email)) == normalized_email)
+            .order_by(User.id.asc())
+        )
+        .scalars()
+        .all()
     )
-    if len(phone_matches) > 1:
-        return _reject_guest_contact(
-            "legacy_phone_collision",
-            branch_id=branch_id,
-            room_id=room_id,
-        )
-    phone_user = phone_matches[0] if phone_matches else None
+    phone_matches = find_users_matching_canonical_phone(canonical_phone)
 
-    if email_user is not None and phone_user is not None and email_user.id != phone_user.id:
-        return _reject_guest_contact(
-            "cross_user_contact_conflict",
-            branch_id=branch_id,
-            room_id=room_id,
-        )
+    all_matched: list[User] = []
+    seen_ids: set[int] = set()
+    for candidate in (*email_matches, *phone_matches):
+        if candidate.id not in seen_ids:
+            seen_ids.add(candidate.id)
+            all_matched.append(candidate)
 
-    candidate = email_user or phone_user
-    if candidate is not None:
-        if candidate.role != "customer":
+    for matched in all_matched:
+        if matched.role != "customer":
             return _reject_guest_contact(
                 "staff_account_match",
                 branch_id=branch_id,
                 room_id=room_id,
             )
-        if not candidate.is_active:
+
+    eligible_passwordless: list[User] = [
+        u
+        for u in all_matched
+        if u.is_active and (u.password_hash is None or str(u.password_hash).strip() == "")
+    ]
+
+    if not eligible_passwordless and all_matched:
+        if any(not u.is_active for u in all_matched):
             return _reject_guest_contact(
                 "inactive_account_match",
                 branch_id=branch_id,
                 room_id=room_id,
             )
-        if candidate.password_hash is not None:
-            return _reject_guest_contact(
-                "password_protected_customer_match",
-                branch_id=branch_id,
-                room_id=room_id,
-            )
-        if email_user is None or phone_user is None:
-            return _reject_guest_contact(
-                "partial_contact_mismatch",
-                branch_id=branch_id,
-                room_id=room_id,
-            )
-        return candidate, None
+        return _reject_guest_contact(
+            "password_protected_customer_match",
+            branch_id=branch_id,
+            room_id=room_id,
+        )
+
+    if eligible_passwordless:
+        # Pick the primary matching passwordless customer record:
+        # 1) Exact match on both email & phone if available
+        # 2) Email match
+        # 3) Phone match
+        email_ids = {u.id for u in email_matches}
+        phone_ids = {u.id for u in phone_matches}
+        both_match = next(
+            (u for u in eligible_passwordless if u.id in email_ids and u.id in phone_ids),
+            None,
+        )
+        email_only = next((u for u in eligible_passwordless if u.id in email_ids), None)
+        phone_only = next((u for u in eligible_passwordless if u.id in phone_ids), None)
+        chosen = both_match or email_only or phone_only or eligible_passwordless[0]
+
+        # Only persist contact updates when email or phone genuinely changed to a free value
+        updated_contact = False
+        if not phone_matches:
+            chosen.phone = canonical_phone
+            chosen.phone_e164 = canonical_phone
+            updated_contact = True
+        if not email_matches:
+            chosen.email = normalized_email
+            updated_contact = True
+        if updated_contact:
+            if chosen.password_hash == "":
+                chosen.password_hash = None
+            db.session.flush()
+        return chosen, None
 
     guest_user = User(
         full_name=full_name,
-        email=email,
+        email=normalized_email,
         phone=canonical_phone,
         phone_e164=canonical_phone,
         role="customer",
@@ -684,6 +715,10 @@ def _is_user_uniqueness_integrity_error(exc: IntegrityError) -> bool:
     pgcode = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
     diag = getattr(orig, "diag", None)
     constraint_name = (getattr(diag, "constraint_name", None) or "").strip().lower()
+    orig_args = getattr(orig, "args", None)
+    if isinstance(orig_args, (tuple, list)) and orig_args and isinstance(orig_args[0], dict):
+        pgcode = pgcode or orig_args[0].get("C")
+        constraint_name = constraint_name or (orig_args[0].get("n") or "").strip().lower()
     user_constraints = frozenset(
         {"uq_users_phone_e164", "uq_users_phone", "ix_users_email", "uq_users_email_lower"}
     )
@@ -731,6 +766,7 @@ def _persist_locked_booking_attempt(
     compatible_request_hashes: tuple[str, ...] = (),
     idempotency_meta: dict | None = None,
     pricing_result=None,
+    post_flush_fn=None,
 ) -> tuple[Booking | None, tuple | None, bool]:
     """Persist Booking, notification, and idempotency record in the active room-locked transaction."""
     stage = "customer_resolve"
@@ -799,6 +835,12 @@ def _persist_locked_booking_attempt(
                 idempotency_meta["idempotent_replay"] = False
                 idempotency_meta["token_expires_at"] = original_token_expires_at
 
+        if post_flush_fn is not None:
+            hook_err = post_flush_fn(booking, room)
+            if hook_err is not None:
+                db.session.rollback()
+                return None, hook_err, False
+
         db.session.commit()
         return _load_booking_with_public_relations(booking.id), None, False
     except ValueError:
@@ -822,10 +864,10 @@ def _persist_locked_booking_attempt(
                 return replay_booking, None, False
         if (
             stage == "customer_resolve"
-            and attempt == 0
+            and attempt < 2
             and _is_user_uniqueness_integrity_error(exc)
         ):
-            # Full transaction rolled back & locks released above; retry once on fresh snapshot.
+            # Full transaction rolled back & locks released above; retry on fresh snapshot.
             return None, None, True
         return None, json_error("conflict", "Could not create booking due to a conflict.", 409), False
     except SQLAlchemyError:
@@ -863,11 +905,12 @@ def execute_locked_booking_creation(
     request_hash: str | None = None,
     compatible_request_hashes: tuple[str, ...] = (),
     idempotency_meta: dict | None = None,
+    post_flush_fn=None,
 ) -> tuple[Booking | None, tuple | None]:
     """Shared transactional booking creation under Room -> Booking FOR UPDATE locking."""
     lock_fn = lock_room_fn or avail_svc.lock_room_for_update
 
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             # Close any prior unlocked read transaction so MySQL REPEATABLE READ begins
             # a fresh snapshot only after Room FOR UPDATE lock acquisition.
@@ -977,6 +1020,7 @@ def execute_locked_booking_creation(
             compatible_request_hashes=compatible_request_hashes,
             idempotency_meta=idempotency_meta,
             pricing_result=pricing_result,
+            post_flush_fn=post_flush_fn,
         )
         if should_retry:
             continue
@@ -1005,6 +1049,7 @@ def execute_locked_category_booking_creation(
     request_hash: str | None = None,
     compatible_request_hashes: tuple[str, ...] = (),
     idempotency_meta: dict | None = None,
+    post_flush_fn=None,
 ) -> tuple[Booking | None, tuple | None]:
     """Automatically allocate one physical room from branch+category under single-room locking."""
     lock_fn = lock_room_fn or avail_svc.lock_room_for_update
@@ -1090,7 +1135,7 @@ def execute_locked_category_booking_creation(
     last_validation_err = None
 
     for cid in candidate_ids:
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 db.session.rollback()
                 room = lock_fn(cid)
@@ -1188,6 +1233,7 @@ def execute_locked_category_booking_creation(
                 compatible_request_hashes=compatible_request_hashes,
                 idempotency_meta=idempotency_meta,
                 pricing_result=pricing_result,
+                post_flush_fn=post_flush_fn,
             )
             if should_retry:
                 continue
@@ -1213,11 +1259,99 @@ def execute_locked_category_booking_creation(
     )
 
 
+def default_cancellation_reason_for_initiator(initiator: str) -> str:
+    """Return a clear non-empty fallback cancellation reason when no custom note is supplied."""
+    cleaned = (initiator or "").strip().lower()
+    if cleaned == "customer":
+        return "Cancelled by customer via guest self-service portal."
+    if cleaned == "manager":
+        return "Cancelled by branch manager via operations dashboard."
+    if cleaned == "owner":
+        return "Cancelled by owner via operations dashboard."
+    return "Automatically cancelled by system."
+
+
+def resolve_booking_cancellation_audit(booking: Booking) -> dict:
+    """Build normalized cancellation audit metadata (ID, ref, initiator, user ID, IST time, source)."""
+    actor_user = getattr(booking, "cancelled_by_user", None)
+    raw_initiator = getattr(booking, "cancellation_initiator", None)
+    reason_text = (
+        booking.cancellation_reason.strip()
+        if isinstance(booking.cancellation_reason, str) and booking.cancellation_reason.strip()
+        else None
+    )
+    if raw_initiator in ("customer", "manager", "owner", "system"):
+        initiator = raw_initiator
+    elif reason_text and reason_text.lower().startswith("automatically cancelled"):
+        initiator = "system"
+    elif actor_user is not None:
+        if actor_user.role == "owner":
+            initiator = "owner"
+        elif actor_user.role == "branch_manager":
+            initiator = "manager"
+        else:
+            initiator = "customer"
+    elif booking.status == "cancelled":
+        initiator = "customer" if booking.booking_source == "online" else "system"
+    else:
+        initiator = None
+
+    raw_source = getattr(booking, "cancellation_source", None)
+    if isinstance(raw_source, str) and raw_source.strip():
+        source = raw_source.strip()
+    elif initiator == "system":
+        source = "auto_unpaid_grace"
+    elif initiator == "owner":
+        source = "owner_dashboard"
+    elif initiator == "manager":
+        source = "manager_dashboard"
+    elif initiator == "customer":
+        source = "guest_self_service"
+    else:
+        source = None
+
+    cancelled_at = getattr(booking, "cancelled_at", None)
+    cancelled_at_utc = _normalize_utc(cancelled_at).isoformat() if cancelled_at is not None else None
+    cancelled_at_ist = (
+        _normalize_utc(cancelled_at).astimezone(PROPERTY_TIMEZONE).isoformat()
+        if cancelled_at is not None
+        else None
+    )
+    effective_reason = reason_text or (
+        default_cancellation_reason_for_initiator(initiator)
+        if booking.status == "cancelled" and initiator is not None
+        else None
+    )
+
+    return {
+        "booking_id": booking.id,
+        "booking_reference": booking.booking_reference,
+        "cancellation_reason": effective_reason,
+        "initiated_by": initiator,
+        "cancelled_by_user_id": getattr(booking, "cancelled_by", None),
+        "cancelled_by_user": (
+            {
+                "id": actor_user.id,
+                "full_name": actor_user.full_name,
+                "role": actor_user.role,
+            }
+            if actor_user is not None
+            else None
+        ),
+        "cancelled_at": cancelled_at_utc,
+        "cancelled_at_ist": cancelled_at_ist,
+        "cancellation_source": source,
+    }
+
+
 def execute_locked_booking_cancellation(
     *,
     booking_id: int,
     room_id: int,
     cancellation_reason: str | None = None,
+    cancelled_by_user_id: int | None = None,
+    cancellation_initiator: str | None = None,
+    cancellation_source: str | None = None,
     authorize_fn=None,
     block_if_paid: bool = False,
 ) -> tuple[Booking | None, tuple | None]:
@@ -1253,8 +1387,45 @@ def execute_locked_booking_cancellation(
                     409,
                 )
 
+        resolved_initiator = (cancellation_initiator or "").strip().lower()
+        if resolved_initiator not in ("customer", "manager", "owner", "system"):
+            if cancelled_by_user_id is not None:
+                actor = db.session.get(User, cancelled_by_user_id)
+                if actor is not None and actor.role == "owner":
+                    resolved_initiator = "owner"
+                elif actor is not None and actor.role == "branch_manager":
+                    resolved_initiator = "manager"
+                else:
+                    resolved_initiator = "customer"
+            else:
+                resolved_initiator = "customer"
+
+        resolved_source = (cancellation_source or "").strip()[:40] or (
+            "owner_dashboard"
+            if resolved_initiator == "owner"
+            else "manager_dashboard"
+            if resolved_initiator == "manager"
+            else "guest_self_service"
+            if resolved_initiator == "customer"
+            else "system"
+        )
+        cleaned_reason = (
+            cancellation_reason.strip()[:1000]
+            if isinstance(cancellation_reason, str) and cancellation_reason.strip()
+            else None
+        )
+        final_reason = (
+            cleaned_reason
+            if cleaned_reason is not None
+            else default_cancellation_reason_for_initiator(resolved_initiator)
+        )
+
         booking.status = "cancelled"
-        booking.cancellation_reason = cancellation_reason
+        booking.cancellation_reason = final_reason
+        booking.cancelled_at = avail_svc.utcnow()
+        booking.cancelled_by = cancelled_by_user_id
+        booking.cancellation_initiator = resolved_initiator
+        booking.cancellation_source = resolved_source
         notify_booking_cancelled(booking)
         db.session.commit()
     except IntegrityError:
@@ -1373,6 +1544,10 @@ def cancel_expired_unpaid_bookings(
                 continue
 
             booking.status = "cancelled"
+            booking.cancelled_at = ref_utc
+            booking.cancelled_by = None
+            booking.cancellation_initiator = "system"
+            booking.cancellation_source = "auto_unpaid_grace"
             booking.cancellation_reason = (
                 f"Automatically cancelled: unpaid booking exceeded {resolved_grace}-minute "
                 "check-in grace period."
@@ -1401,3 +1576,27 @@ def cancel_expired_unpaid_bookings(
         "skipped_paid_count": skipped_paid_count,
         "skipped_state_count": skipped_state_count,
     }
+
+
+def sweep_expired_unpaid_bookings_safely() -> None:
+    """Lazily run 30-minute unpaid expiry sweep when overdue confirmed bookings exist."""
+    try:
+        resolved_grace = get_unpaid_booking_grace_minutes()
+        cutoff_utc = datetime.now(timezone.utc) - timedelta(minutes=resolved_grace)
+        has_candidate = (
+            db.session.execute(
+                db.select(Booking.id)
+                .where(
+                    Booking.status == "confirmed",
+                    Booking.check_in_at <= cutoff_utc,
+                )
+                .limit(1)
+            ).scalar_one_or_none()
+            is not None
+        )
+        db.session.rollback()
+        if has_candidate:
+            cancel_expired_unpaid_bookings(grace_minutes=resolved_grace)
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.warning("Lazy unpaid booking expiry sweep skipped due to database error.")

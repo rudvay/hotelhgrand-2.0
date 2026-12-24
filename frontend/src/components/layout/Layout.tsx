@@ -3,6 +3,7 @@ import {
   Building2,
   ClipboardList,
   ExternalLink,
+  Image as ImageIcon,
   LogOut,
   Moon,
   ReceiptIndianRupee,
@@ -11,11 +12,12 @@ import {
   Users,
   Wallet,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
+import { useHotelMedia } from "../../context/MediaContext";
 import { useTheme } from "../../context/ThemeContext";
-import { HOTEL_BRAND_ASSETS } from "../../utils/hotelMedia";
+import { FloatingWhatsAppButton } from "../common/FloatingWhatsAppButton";
 import { Footer } from "./Footer";
 import { Navbar } from "./Navbar";
 
@@ -29,6 +31,8 @@ function SidebarIcon({ path }: { path: string }) {
       return <Wallet size={17} aria-hidden="true" />;
     case "/manage/team":
       return <Users size={17} aria-hidden="true" />;
+    case "/manage/media":
+      return <ImageIcon size={17} aria-hidden="true" />;
     case "/manage/branches":
       return <Building2 size={17} aria-hidden="true" />;
     case "/manage/staff":
@@ -46,10 +50,23 @@ export function Layout({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { user, isStaff, logout } = useAuth();
+  const { logoUrl } = useHotelMedia();
   const { theme, toggleTheme } = useTheme();
 
   const isPrivateWorkspace =
     isStaff && user !== null && location.pathname.startsWith("/manage");
+  const isStaffOrAdminRoute =
+    location.pathname.startsWith("/manage") ||
+    location.pathname.startsWith("/owner") ||
+    location.pathname.startsWith("/manager");
+
+  useEffect(() => {
+    if (typeof document === "undefined") {
+      return;
+    }
+    // Public website uses Classic Luxury Light Theme exclusively.
+    document.documentElement.setAttribute("data-theme", isPrivateWorkspace ? theme : "light");
+  }, [isPrivateWorkspace, theme]);
 
   if (!isPrivateWorkspace) {
     return (
@@ -57,6 +74,7 @@ export function Layout({ children }: { children: ReactNode }) {
         <Navbar />
         <main className="app-main">{children}</main>
         <Footer />
+        {!isStaffOrAdminRoute ? <FloatingWhatsAppButton /> : null}
       </div>
     );
   }
@@ -67,6 +85,7 @@ export function Layout({ children }: { children: ReactNode }) {
     { to: "/manage/rooms", label: "Manage Rooms" },
     { to: "/manage/finance", label: "Finance & P&L" },
     { to: "/manage/team", label: "Staff & Payroll" },
+    { to: "/manage/media", label: isOwner ? "Branding & Photos" : "Branch Photos" },
   ];
   const adminLinks = isOwner
     ? [
@@ -91,7 +110,7 @@ export function Layout({ children }: { children: ReactNode }) {
         <Link to="/manage/operations" className="ops-sidebar-brand">
           <span className="brand-crest">
             <img
-              src={HOTEL_BRAND_ASSETS.logo}
+              src={logoUrl}
               alt="HotelHGrand logo"
               className="brand-crest-img"
             />

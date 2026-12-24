@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import io
 import json
+import os
 import urllib.error
 import urllib.parse
 from datetime import datetime, timedelta, timezone
@@ -101,6 +102,7 @@ class TestRazorpayGatewayIntegration(unittest.TestCase):
                 "JWT_SECRET_KEY": "test-jwt-secret-key-at-least-32-bytes-long",
                 "PUBLIC_BOOKING_RATE_LIMIT_ENABLED": False,
                 "PUBLIC_PAYMENT_RATE_LIMIT_ENABLED": False,
+                "ONLINE_PAYMENTS_ENABLED": True,
                 "RAZORPAY_ENVIRONMENT": "test",
                 "RAZORPAY_LIVE_MODE_APPROVED": False,
                 "RAZORPAY_KEY_ID": self.KEY_ID,
@@ -3289,6 +3291,189 @@ class TestRazorpayGatewayIntegration(unittest.TestCase):
         )
         self.assertEqual(status_resp.status_code, 200)
         self.assertEqual(status_resp.get_json()["payment_status"], "paid")
+
+    def test_online_payments_paused_by_default_even_with_credentials(self):
+        orig_env = os.environ.pop("ONLINE_PAYMENTS_ENABLED", None)
+        tmpdir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        try:
+            db_path = Path(tmpdir.name) / "paused_default_test.db"
+            paused_app = create_app(
+                {
+                    "TESTING": True,
+                    "SQLALCHEMY_DATABASE_URI": f"sqlite:///{db_path.as_posix()}",
+                    "SECRET_KEY": "test-secret-key-at-least-32-bytes-long",
+                    "JWT_SECRET_KEY": "test-jwt-secret-key-at-least-32-bytes-long",
+                    "PUBLIC_BOOKING_RATE_LIMIT_ENABLED": False,
+                    "PUBLIC_PAYMENT_RATE_LIMIT_ENABLED": False,
+                    "RAZORPAY_ENVIRONMENT": "test",
+                    "RAZORPAY_LIVE_MODE_APPROVED": False,
+                    "RAZORPAY_KEY_ID": self.KEY_ID,
+                    "RAZORPAY_KEY_SECRET": self.KEY_SECRET,
+                    "RAZORPAY_WEBHOOK_SECRET": self.WEBHOOK_SECRET,
+                }
+            )
+            self.assertIs(paused_app.config.get("ONLINE_PAYMENTS_ENABLED"), False)
+            client = paused_app.test_client()
+            with paused_app.app_context():
+                db.create_all()
+                b = Branch(
+                    name="Paused Flag Branch",
+                    code="HGR-PAU-01",
+                    address="Road 1",
+                    city="Hyderabad",
+                    state="Telangana",
+                    country="India",
+                    phone="+91-40-41000001",
+                    is_active=True,
+                )
+                db.session.add(b)
+                db.session.flush()
+                cat = RoomCategory(
+                    branch_id=b.id,
+                    name="Non-AC Standard",
+                    base_hourly_rate=Decimal("250.00"),
+                    base_full_day_rate=Decimal("1500.00"),
+                    max_occupancy=4,
+                    min_booking_hours=1,
+                    is_active=True,
+                )
+                db.session.add(cat)
+                db.session.flush()
+                room = Room(
+                    branch_id=b.id,
+                    category_id=cat.id,
+                    room_number="101",
+                    floor=1,
+                    is_ac=False,
+                    status="available",
+                    is_active=True,
+                )
+                db.session.add(room)
+                db.session.commit()
+                b_id = b.id
+                cat_id = cat.id
+
+            ci = datetime.now(timezone.utc) + timedelta(days=2)
+            co = ci + timedelta(hours=2)
+            booking_resp = client.post(
+                "/api/public/bookings",
+                json={
+                    "branch_id": b_id,
+                    "category_id": cat_id,
+                    "is_ac": False,
+                    "booking_type": "hourly",
+                    "check_in_at": ci.isoformat(),
+                    "check_out_at": co.isoformat(),
+                    "guest_count": 2,
+                    "full_name": "Paused Flag Guest",
+                    "email": "paused.flag@example.com",
+                    "phone": "+919876500999",
+                },
+            )
+            self.assertEqual(booking_resp.status_code, 201)
+            ref = booking_resp.get_json()["booking"]["booking_reference"]
+            tok = booking_resp.get_json()["guest_token"]
+
+            st_resp = client.get(
+                f"/api/public/bookings/{ref}/payments/status",
+                headers={"X-Guest-Token": tok},
+            )
+            self.assertEqual(st_resp.status_code, 200)
+            st_json = st_resp.get_json()
+            self.assertIs(st_json["gateway_configured"], False)
+            self.assertIs(st_json["payments_enabled"], False)
+            self.assertEqual(st_json["payment_status"], "unpaid")
+
+            ord_resp = client.post(
+                f"/api/public/bookings/{ref}/payments/order",
+                headers={"X-Guest-Token": tok},
+                json={},
+            )
+            self.assertEqual(ord_resp.status_code, 503)
+            self.assertEqual(ord_resp.get_json()["error"], "online_payments_paused")
+
+            ver_resp = client.post(
+                f"/api/public/bookings/{ref}/payments/verify",
+                headers={"X-Guest-Token": tok},
+                json={
+                    "razorpay_order_id": "order_fake_1",
+                    "razorpay_payment_id": "pay_fake_1",
+                    "razorpay_signature": "sig_fake_1",
+                },
+            )
+            self.assertEqual(ver_resp.status_code, 503)
+            self.assertEqual(ver_resp.get_json()["error"], "online_payments_paused")
+
+            wh_resp = client.post(
+                "/api/webhooks/payments/razorpay",
+                data=b'{"event":"payment.captured"}',
+                content_type="application/json",
+                headers={
+                    "X-Razorpay-Signature": "sig_fake",
+                    "X-Razorpay-Event-Id": "evt_paused_01",
+                },
+            )
+            self.assertEqual(wh_resp.status_code, 503)
+            self.assertEqual(wh_resp.get_json()["error"], "online_payments_paused")
+
+            with paused_app.app_context():
+                self.assertEqual(Payment.query.count(), 0)
+                self.assertEqual(PaymentAttempt.query.count(), 0)
+
+            conf_resp = client.get(
+                f"/api/public/bookings/{ref}",
+                headers={"X-Guest-Token": tok},
+            )
+            self.assertEqual(conf_resp.status_code, 200)
+            self.assertEqual(conf_resp.get_json()["booking"]["payment_status"], "unpaid")
+        finally:
+            if orig_env is not None:
+                os.environ["ONLINE_PAYMENTS_ENABLED"] = orig_env
+            tmpdir.cleanup()
+
+    def test_razorpay_provider_loading_and_validation(self):
+        from app.services.payment_gateway import is_razorpay_gateway_configured
+
+        self.assertEqual(self.app.config.get("RAZORPAY_PROVIDER"), "razorpay")
+        self.assertTrue(is_razorpay_gateway_configured(self.app.config))
+
+        bad_cfg = dict(self.app.config)
+        bad_cfg["RAZORPAY_PROVIDER"] = "unsupported_gateway"
+        self.assertFalse(is_razorpay_gateway_configured(bad_cfg))
+
+        orig_provider = self.app.config.get("RAZORPAY_PROVIDER")
+        self.app.config["RAZORPAY_PROVIDER"] = "unsupported_gateway"
+        try:
+            ci = datetime.now(timezone.utc) + timedelta(days=2)
+            co = ci + timedelta(hours=2)
+            booking_resp = self.client.post(
+                "/api/public/bookings",
+                json={
+                    "branch_id": self.branch_vns.id,
+                    "category_id": self.cat_vns.id,
+                    "is_ac": True,
+                    "booking_type": "hourly",
+                    "check_in_at": ci.isoformat(),
+                    "check_out_at": co.isoformat(),
+                    "guest_count": 2,
+                    "full_name": "Provider Guard Guest",
+                    "email": "provider.guard@example.com",
+                    "phone": "+919876500123",
+                },
+            )
+            self.assertEqual(booking_resp.status_code, 201)
+            ref = booking_resp.get_json()["booking"]["booking_reference"]
+            tok = booking_resp.get_json()["guest_token"]
+
+            ord_resp = self.client.post(
+                f"/api/public/bookings/{ref}/payments/order",
+                headers={"X-Guest-Token": tok},
+                json={},
+            )
+            self.assertEqual(ord_resp.status_code, 503)
+            self.assertEqual(ord_resp.get_json()["error"], "gateway_configuration_error")
+        finally:
+            self.app.config["RAZORPAY_PROVIDER"] = orig_provider
 
 
 if __name__ == "__main__":

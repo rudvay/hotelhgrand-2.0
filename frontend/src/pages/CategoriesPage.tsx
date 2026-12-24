@@ -1,6 +1,12 @@
 import { Building2, CalendarClock, Layers, RotateCcw } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
+import {
+  BookingCalendarPanel,
+  BookingCalendarPicker,
+  combinePropertyDateAndTime,
+  splitPropertyDateTimeLocal,
+} from "../components/common/BookingCalendarPicker";
 import { Button } from "../components/common/Button";
 import { Card, CardBody } from "../components/common/Card";
 import { CategoryCard } from "../components/common/CategoryCard";
@@ -39,6 +45,7 @@ export function CategoriesPage() {
   const [durationHours, setDurationHours] = useState<string>("2");
   const [guestCount, setGuestCount] = useState<string>("1");
   const [bookingType, setBookingType] = useState<BookingType>("hourly");
+  const [calendarOpen, setCalendarOpen] = useState<boolean>(false);
   const [slotError, setSlotError] = useState<string | null>(null);
   const [checkInInlineError, setCheckInInlineError] = useState<string | null>(null);
   const [activeSlot, setActiveSlot] = useState<{
@@ -298,7 +305,7 @@ export function CategoriesPage() {
               <CalendarClock size={20} className="avail-header-icon" aria-hidden="true" />
               <h2 style={{ fontSize: "1.125rem" }}>Check Availability for Your Time Window</h2>
             </div>
-            <form onSubmit={handleCheckSlotSubmit} className="filters-grid" noValidate>
+            <form onSubmit={handleCheckSlotSubmit} className="filters-grid filters-grid-availability" noValidate>
               <div className="field-group">
                 <label htmlFor="browse-stay-type" className="field-label">
                   Stay option
@@ -317,18 +324,19 @@ export function CategoriesPage() {
                 </select>
               </div>
 
-              <div className="field-group">
-                <label htmlFor="browse-check-in" className="field-label">
+              <div className="field-group field-group-checkin">
+                <label htmlFor="browse-check-in-date-trigger" className="field-label">
                   Check-in (IST)
                 </label>
-                <input
-                  id="browse-check-in"
-                  type="datetime-local"
-                  className="input"
-                  min={minPropertyDateTimeLocal}
+                <BookingCalendarPicker
+                  idPrefix="browse-check-in"
                   value={checkInLocal}
-                  onChange={(e) => {
-                    const val = e.target.value;
+                  minDateTimeLocal={minPropertyDateTimeLocal}
+                  open={calendarOpen}
+                  onOpenChange={setCalendarOpen}
+                  hideInlinePanel
+                  invalid={Boolean(checkInInlineError)}
+                  onChange={(val) => {
                     setCheckInLocal(val);
                     setCheckInInlineError(validateGuestCheckInLocal(val));
                     setActiveSlot(null);
@@ -381,6 +389,31 @@ export function CategoriesPage() {
               </div>
             </form>
 
+            {calendarOpen ? (
+              <div className="booking-calendar-drawer">
+                <BookingCalendarPanel
+                  idPrefix="browse-check-in"
+                  selectedDateKey={splitPropertyDateTimeLocal(checkInLocal, minPropertyDateTimeLocal).dateKey}
+                  minDateKey={minPropertyDateTimeLocal.slice(0, 10)}
+                  onSelectDateKey={(nextDateKey) => {
+                    const { timePart } = splitPropertyDateTimeLocal(
+                      checkInLocal,
+                      minPropertyDateTimeLocal
+                    );
+                    const nextVal = combinePropertyDateAndTime(
+                      nextDateKey,
+                      timePart,
+                      minPropertyDateTimeLocal
+                    );
+                    setCheckInLocal(nextVal);
+                    setCheckInInlineError(validateGuestCheckInLocal(nextVal));
+                    setActiveSlot(null);
+                    setCalendarOpen(false);
+                  }}
+                />
+              </div>
+            ) : null}
+
             {checkInInlineError || slotError ? (
               <p className="booking-field-error" role="alert" style={{ marginTop: "10px" }}>
                 {checkInInlineError ?? slotError}
@@ -389,8 +422,8 @@ export function CategoriesPage() {
               <p className="field-hint" style={{ marginTop: "10px" }}>
                 Check-out in IST: {formatBookingDateTime(`${computedCheckOutLocal}:00+05:30`)} IST
                 {activeSlot
-                  ? ` · Showing live availability counts and calculated prices for ${activeSlot.guestCount} guest(s).`
-                  : " · Click Check Availability to see exact open room counts and total price."}
+                  ? ` · Showing slot availability and calculated prices for ${activeSlot.guestCount} guest(s).`
+                  : " · Click Check Availability to verify slot availability and total price."}
               </p>
             ) : null}
           </CardBody>

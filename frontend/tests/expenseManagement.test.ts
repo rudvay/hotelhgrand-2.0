@@ -91,9 +91,24 @@ const {
 const { AuthContext } = await import("../src/context/AuthContext.tsx");
 const { ThemeProvider } = await import("../src/context/ThemeContext.tsx");
 const { ProtectedRoute } = await import("../src/components/auth/ProtectedRoute.tsx");
-const { Navbar, getNavItemsForRole } = await import("../src/components/layout/Navbar.tsx");
+const { Navbar, getNavItemsForRole, OWNER_FINANCE_NAV_ITEMS } = await import(
+  "../src/components/layout/Navbar.tsx"
+);
 const { ExpenseSummarySection } = await import(
   "../src/components/expenses/ExpenseSummarySection.tsx"
+);
+const { ExpenseAnalyticsCharts } = await import(
+  "../src/components/expenses/ExpenseAnalyticsCharts.tsx"
+);
+const { BranchExpensesSection, CompanyExpensesSection } = await import(
+  "../src/components/expenses/BranchCompanyFinanceViews.tsx"
+);
+const { FinanceReportsSection } = await import(
+  "../src/components/expenses/FinanceReportsSection.tsx"
+);
+const { ProfitLossSection } = await import("../src/components/expenses/ProfitLossSection.tsx");
+const { buildDemoStructuredExpenseReport, buildSampleDemoExpenseOverview } = await import(
+  "../src/utils/expenseDemoData.ts"
 );
 const { ExpenseFormModalView } = await import(
   "../src/components/expenses/ExpenseFormModal.tsx"
@@ -329,7 +344,7 @@ test("Owner navigation visibility and /manage/expenses route protection enforce 
   );
   assert.deepEqual(
     getNavItemsForRole(true, false).map((item) => item.to),
-    ["/", "/branches", "/categories", "/manage/operations", "/manage/rooms"]
+    ["/", "/branches", "/categories", "/manage/operations", "/manage/rooms", "/manage/media"]
   );
   assert.ok(
     getNavItemsForRole(true, true).some(
@@ -337,17 +352,26 @@ test("Owner navigation visibility and /manage/expenses route protection enforce 
     )
   );
 
-  // Owner sees Expense Management in Navbar; Branch Manager and guests do not
+  // Owner sees all 6 FINANCE links in Navbar; Branch Manager and guests do not
+  assert.equal(OWNER_FINANCE_NAV_ITEMS.length, 6);
   const ownerNavHtml = renderWithAuthContext(OWNER_USER, React.createElement(Navbar), "/manage/expenses");
+  assert.match(ownerNavHtml, /Financial Overview/);
   assert.match(ownerNavHtml, /Expense Management/);
+  assert.match(ownerNavHtml, /Branch Expenses/);
+  assert.match(ownerNavHtml, /Company Expenses/);
+  assert.match(ownerNavHtml, /Expense Analytics/);
+  assert.match(ownerNavHtml, /Financial Reports/);
   assert.match(ownerNavHtml, /href="\/manage\/expenses"/);
 
   const managerNavHtml = renderWithAuthContext(MANAGER_USER, React.createElement(Navbar), "/manage/operations");
   assert.doesNotMatch(managerNavHtml, /Expense Management/);
+  assert.doesNotMatch(managerNavHtml, /Financial Overview/);
+  assert.doesNotMatch(managerNavHtml, /Financial Reports/);
   assert.doesNotMatch(managerNavHtml, /\/manage\/expenses/);
 
   const guestNavHtml = renderWithAuthContext(null, React.createElement(Navbar), "/");
   assert.doesNotMatch(guestNavHtml, /Expense Management/);
+  assert.doesNotMatch(guestNavHtml, /Financial Overview/);
 
   // Branch Manager visiting /manage/expenses gets Access Restricted
   const blockedHtml = renderWithAuthContext(
@@ -511,11 +535,11 @@ test("ExpenseTable, ExpenseSummarySection, and ExpenseManagementView render list
   assert.match(pageHtml, /Total Expenses/);
   assert.match(pageHtml, /Branch Expenses/);
   assert.match(pageHtml, /Company-Wide Expenses/);
-  assert.match(pageHtml, /Number of Expense Records/);
-  assert.match(pageHtml, /Expenses by Category/);
-  assert.match(pageHtml, /Expenses by Branch/);
+  assert.match(pageHtml, /Expense Transactions/);
+  assert.match(pageHtml, /Category-Wise Expenses/);
+  assert.match(pageHtml, /Branch-Wise Expense Comparison/);
   assert.match(pageHtml, /Monthly Expense Trend/);
-  assert.match(pageHtml, /Branch vs\. Company-Wide Comparison/);
+  assert.match(pageHtml, /Branch vs\. Company-Wide Distribution/);
   assert.match(pageHtml, /AC Compressor Repair/);
   assert.match(pageHtml, /Central PMS Software/);
   assert.match(pageHtml, /CoolAir Services/);
@@ -575,7 +599,7 @@ test("ExpenseTable, ExpenseSummarySection, and ExpenseManagementView render list
       },
     })
   );
-  assert.match(emptySummaryHtml, /No expense analytics yet/);
+  assert.match(emptySummaryHtml, /No expense analytics in current selection/);
 
   // Detail & Delete Confirmation Modals
   const detailHtml = renderToStaticMarkup(
@@ -698,4 +722,141 @@ test("computeExpenseSummaryFromRecords and expensesApi handle CRUD, FormData rec
     globalThis.fetch = originalFetch;
     delete (globalThis as unknown as { window?: unknown }).window;
   }
+});
+
+test("Reconciled demo dataset, all 6 interactive charts, branch/company views, structured reports, and P&L revenue safeguard", () => {
+  const demo = buildSampleDemoExpenseOverview();
+
+  // Exact reconciled figures
+  assert.equal(demo.summary.total_expenses, 240000);
+  assert.equal(demo.summary.branch_expenses_total, 180000);
+  assert.equal(demo.summary.company_wide_expenses_total, 60000);
+
+  const branchTotals = new Map(demo.summary.by_branch.map((b) => [b.branch_name, b.total_amount]));
+  assert.equal(branchTotals.get("Hastinapuram"), 52000);
+  assert.equal(branchTotals.get("Panjagutta"), 48000);
+  assert.equal(branchTotals.get("Hayathnagar"), 42000);
+  assert.equal(branchTotals.get("LB Nagar"), 38000);
+
+  const categoryTotals = new Map(demo.summary.by_category.map((c) => [c.category, c.total_amount]));
+  assert.equal(categoryTotals.get("Salaries"), 70000);
+  assert.equal(categoryTotals.get("Food & Kitchen"), 45000);
+  assert.equal(categoryTotals.get("Utilities"), 32000);
+  assert.equal(categoryTotals.get("Maintenance"), 28000);
+  assert.equal(categoryTotals.get("Housekeeping"), 20000);
+  assert.equal(categoryTotals.get("Marketing"), 18000);
+  assert.equal(categoryTotals.get("Software & Administration"), 15000);
+  assert.equal(categoryTotals.get("Miscellaneous"), 12000);
+
+  const monthlyTotals = new Map(demo.summary.monthly_trend.map((m) => [m.month, m.total_amount]));
+  assert.equal(monthlyTotals.get("2026-09"), 48000);
+  assert.equal(monthlyTotals.get("2026-10"), 55000);
+  assert.equal(monthlyTotals.get("2026-11"), 62000);
+  assert.equal(monthlyTotals.get("2026-12"), 75000);
+
+  // All 6 charts render with SVG elements + demo marker
+  const chartsHtml = renderToStaticMarkup(
+    React.createElement(ExpenseAnalyticsCharts, {
+      summary: demo.summary,
+      isDemoMode: true,
+    })
+  );
+  assert.match(chartsHtml, /Category-Wise Expenses/);
+  assert.match(chartsHtml, /Branch-Wise Expense Comparison/);
+  assert.match(chartsHtml, /Monthly Expense Trend/);
+  assert.match(chartsHtml, /Branch vs\. Company-Wide Distribution/);
+  assert.match(chartsHtml, /Payment-Method Distribution/);
+  assert.match(chartsHtml, /Monthly Category Comparison/);
+  assert.match(chartsHtml, /<svg/);
+
+  // Branch & Company views remain isolated
+  const branchHtml = renderToStaticMarkup(
+    React.createElement(BranchExpensesSection, {
+      branches: BRANCHES,
+      expenses: demo.expenses,
+      selectedBranchId: null,
+      isDemoMode: true,
+      onSelectBranch: () => undefined,
+      onViewDetails: () => undefined,
+      onEdit: () => undefined,
+      onRequestDelete: () => undefined,
+    })
+  );
+  assert.match(branchHtml, /Property Expense Performance \(4 Branches\)/);
+  assert.match(branchHtml, /Branch-Wise Finance/);
+  assert.match(branchHtml, /DEMO DATA/);
+
+  const companyHtml = renderToStaticMarkup(
+    React.createElement(CompanyExpensesSection, {
+      expenses: demo.expenses,
+      isDemoMode: true,
+      onViewDetails: () => undefined,
+      onEdit: () => undefined,
+      onRequestDelete: () => undefined,
+    })
+  );
+  assert.match(companyHtml, /Central Corporate &amp; Head-Office Expenses/);
+  assert.doesNotMatch(companyHtml, /\[DEMO\] Hastinapuram/);
+
+  // Structured reports support scopes & Excel/PDF/CSV exports
+  const companyReport = buildDemoStructuredExpenseReport(demo.expenses, {
+    report_type: "company_wide",
+    scope: "company_wide",
+    branch_id: null,
+    category: "",
+    payment_method: "",
+    date_from: "",
+    date_to: "",
+  });
+  assert.equal(companyReport.summary.total_expenses, 60000);
+  assert.equal(companyReport.summary.branch_expenses_total, 0);
+
+  const reportsHtml = renderToStaticMarkup(
+    React.createElement(FinanceReportsSection, {
+      report: companyReport,
+      branches: BRANCHES,
+      reportType: "company_wide",
+      scope: "company_wide",
+      branchId: null,
+      category: "",
+      paymentMethod: "",
+      dateFrom: "",
+      dateTo: "",
+      isDemoMode: true,
+      onReportTypeChange: () => undefined,
+      onScopeChange: () => undefined,
+      onBranchChange: () => undefined,
+      onCategoryChange: () => undefined,
+      onPaymentMethodChange: () => undefined,
+      onDateFromChange: () => undefined,
+      onDateToChange: () => undefined,
+      onResetFilters: () => undefined,
+      onRefresh: () => undefined,
+      onExport: () => undefined,
+    })
+  );
+  assert.match(reportsHtml, /Export Excel/);
+  assert.match(reportsHtml, /Export PDF/);
+  assert.match(reportsHtml, /Export CSV/);
+  assert.match(reportsHtml, /DEMO DATA/);
+
+  // Profit & Loss strictly refuses fabricated revenue/profit when none collected
+  const plHtml = renderToStaticMarkup(
+    React.createElement(ProfitLossSection, {
+      report: demo.profitLoss,
+      branches: BRANCHES,
+      branchId: null,
+      dateFrom: "",
+      dateTo: "",
+      onBranchChange: () => undefined,
+      onDateFromChange: () => undefined,
+      onDateToChange: () => undefined,
+      onResetFilters: () => undefined,
+      onRefresh: () => undefined,
+      onExportCsv: () => undefined,
+    })
+  );
+  assert.match(plHtml, /Reliable collected revenue data is required/);
+  assert.match(plHtml, /Revenue data required/);
+  assert.match(plHtml, /N\/A \(Revenue required\)/);
 });

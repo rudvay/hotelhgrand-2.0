@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
+import { BookingCalendarPicker } from "../components/common/BookingCalendarPicker";
 import { Button, ButtonLink } from "../components/common/Button";
 import { Card, CardBody } from "../components/common/Card";
 import { EmptyState, ErrorState, LoadingState } from "../components/common/StateFeedback";
@@ -29,6 +30,7 @@ import {
   getConfiguredCategoryRateForBookingType,
   isCategoryOptionInPackageMode,
   isPublicCategoryOptionBookableWithPricing,
+  sanitizePublicCategoryDescription,
   validateGuestAvailabilityInput,
   validateGuestCheckInLocal,
 } from "../utils/availability";
@@ -49,7 +51,7 @@ import {
   parsePropertyDateTimeLocalToDate,
   subscribePropertyMinuteRollover,
 } from "../utils/propertyTime";
-import { getCategoryRoomMedia } from "../utils/hotelMedia";
+import { useHotelMedia } from "../context/MediaContext";
 
 export interface CategoryAvailabilityCardProps {
   categoryId: number;
@@ -66,6 +68,7 @@ export interface CategoryAvailabilityCardProps {
   checkingAvail: boolean;
   availError: string | null;
   verifiedOption: PublicCategoryOption | null;
+  unavailableDates?: ReadonlySet<string> | readonly string[];
   backToCategoriesUrl: string;
   preservedDraftGuestForm?: GuestBookingDetailsInput;
   onBookingTypeChange: (value: BookingType) => void;
@@ -90,6 +93,7 @@ export function CategoryAvailabilityCard({
   checkingAvail,
   availError,
   verifiedOption,
+  unavailableDates,
   backToCategoriesUrl,
   preservedDraftGuestForm,
   onBookingTypeChange,
@@ -242,22 +246,21 @@ export function CategoryAvailabilityCard({
           </div>
 
           <div className="field-group">
-            <label htmlFor="cat-check-in" className="field-label">
+            <label htmlFor="cat-check-in-date-trigger" className="field-label">
               Check-in date &amp; time (IST · Asia/Kolkata)
             </label>
-            <input
-              id="cat-check-in"
-              type="datetime-local"
-              className="input"
-              min={minPropertyDateTimeLocal}
+            <BookingCalendarPicker
+              idPrefix="cat-check-in"
               value={checkInLocal}
-              onChange={(e) => onCheckInChange(e.target.value)}
-              aria-invalid={Boolean(checkInInlineError)}
-              aria-describedby={checkInInlineError ? "cat-check-in-error" : "cat-check-in-hint"}
-              required
+              minDateTimeLocal={minPropertyDateTimeLocal}
+              onChange={onCheckInChange}
+              unavailableDates={unavailableDates}
+              defaultOpen
+              invalid={Boolean(checkInInlineError)}
+              describedBy={checkInInlineError ? "cat-check-in-error" : "cat-check-in-hint"}
             />
             <p id="cat-check-in-hint" className="field-hint">
-              Earliest selectable IST minute: {minPropertyDateTimeLocal}
+              Earliest selectable IST minute: {minPropertyDateTimeLocal.replace("T", " ")} IST
             </p>
             {checkInInlineError ? (
               <p id="cat-check-in-error" className="booking-field-error" role="alert">
@@ -385,7 +388,7 @@ export function CategoryAvailabilityCard({
             variant="primary"
             disabled={checkingAvail || Boolean(checkInInlineError) || (isPackageMode && matchedPkg === null)}
           >
-            {checkingAvail ? "Checking availability..." : "Check Category Availability"}
+            {checkingAvail ? "Checking availability..." : "Check Availability & Book"}
           </Button>
         </form>
 
@@ -430,7 +433,7 @@ export function CategoryAvailabilityCard({
                       guestCountInput: guestCount,
                     },
                   })}
-                  variant="primary"
+                  variant="gold"
                   size="sm"
                 >
                   Continue to Guest Details
@@ -562,6 +565,7 @@ export function CategoryDetailsPricingGrid({
 }
 
 export function CategoryDetailsPage() {
+  const { resolveCategoryPhoto } = useHotelMedia();
   const { categoryId } = useParams<{ categoryId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
@@ -616,6 +620,7 @@ export function CategoryDetailsPage() {
   const [checkingAvail, setCheckingAvail] = useState(false);
   const [availError, setAvailError] = useState<string | null>(null);
   const [verifiedOption, setVerifiedOption] = useState<PublicCategoryOption | null>(null);
+  const [slotUnavailableDates, setSlotUnavailableDates] = useState<string[]>([]);
   const availAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -627,6 +632,7 @@ export function CategoryDetailsPage() {
   useEffect(() => {
     setVerifiedOption(null);
     setAvailError(null);
+    setSlotUnavailableDates([]);
     if (rawIsAcParam === "true") setSelectedAc(true);
     else if (rawIsAcParam === "false") setSelectedAc(false);
     else setSelectedAc(null);
@@ -683,6 +689,7 @@ export function CategoryDetailsPage() {
       setSelectedAc(nextAc);
       setVerifiedOption(null);
       setAvailError(null);
+      setSlotUnavailableDates([]);
       const next = new URLSearchParams(searchParams);
       if (typeof nextAc === "boolean") {
         next.set("is_ac", nextAc ? "true" : "false");
@@ -752,6 +759,16 @@ export function CategoryDetailsPage() {
         response.variants[0] ??
         null;
       setVerifiedOption(matched);
+      const checkedDateKey = checkInLocal.slice(0, 10);
+      if (matched && checkedDateKey) {
+        if (matched.is_price_configured && matched.available_rooms_count === 0) {
+          setSlotUnavailableDates((prev) =>
+            prev.includes(checkedDateKey) ? prev : [...prev, checkedDateKey]
+          );
+        } else {
+          setSlotUnavailableDates((prev) => prev.filter((d) => d !== checkedDateKey));
+        }
+      }
     } catch (err) {
       if (controller.signal.aborted) return;
       setVerifiedOption(null);
@@ -881,8 +898,8 @@ export function CategoryDetailsPage() {
 
                 <figure className="detail-media-frame" style={{ margin: 0 }}>
                   <img
-                    src={getCategoryRoomMedia(selectedOption.is_ac, branch).src}
-                    alt={getCategoryRoomMedia(selectedOption.is_ac, branch).alt}
+                    src={resolveCategoryPhoto(selectedOption.is_ac, branch).src}
+                    alt={resolveCategoryPhoto(selectedOption.is_ac, branch).alt}
                   />
                   <figcaption className="media-caption">
                     {branch?.name ?? "HotelHGrand"} &middot;{" "}
@@ -890,7 +907,10 @@ export function CategoryDetailsPage() {
                   </figcaption>
                 </figure>
 
-                <p>{category.description || "Refined HotelHGrand category accommodation."}</p>
+                <p>
+                  {sanitizePublicCategoryDescription(category.description) ??
+                    "Refined HotelHGrand category accommodation."}
+                </p>
 
                 <CategoryDetailsPricingGrid category={category} option={selectedOption} />
 
@@ -958,14 +978,21 @@ export function CategoryDetailsPage() {
               checkingAvail={checkingAvail}
               availError={availError}
               verifiedOption={verifiedOption}
+              unavailableDates={slotUnavailableDates}
               backToCategoriesUrl={backToCategoriesUrl}
               preservedDraftGuestForm={preservedDraftGuestForm}
               onBookingTypeChange={(nextType) => {
                 setBookingType(nextType);
                 setVerifiedOption(null);
                 setAvailError(null);
+                setSlotUnavailableDates([]);
               }}
               onCheckInChange={(val) => {
+                const prevTime = checkInLocal.slice(11, 16);
+                const nextTime = val.slice(11, 16);
+                if (prevTime !== nextTime) {
+                  setSlotUnavailableDates([]);
+                }
                 setCheckInLocal(val);
                 setCheckInInlineError(validateGuestCheckInLocal(val));
                 setVerifiedOption(null);
@@ -975,11 +1002,13 @@ export function CategoryDetailsPage() {
                 setDurationInput(val);
                 setVerifiedOption(null);
                 setAvailError(null);
+                setSlotUnavailableDates([]);
               }}
               onGuestCountChange={(val) => {
                 setGuestCount(val);
                 setVerifiedOption(null);
                 setAvailError(null);
+                setSlotUnavailableDates([]);
               }}
               onSubmit={handleAvailabilitySubmit}
             />

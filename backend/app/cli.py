@@ -451,3 +451,28 @@ def register_cli_commands(app) -> None:
         click.echo(
             f"Demo branch managers summary: created={created}, reset={updated}, skipped={skipped}."
         )
+
+    @app.cli.command("migrate-media-cloudinary")
+    @click.option(
+        "--dry-run",
+        is_flag=True,
+        default=False,
+        help="Preview local images that would be uploaded to Cloudinary without modifying DB or cloud.",
+    )
+    def migrate_media_cloudinary_command(dry_run: bool) -> None:
+        """Idempotently migrate local hotel images and built-in assets to Cloudinary + hotel_media_assets."""
+        from app.services.hotel_media_service import migrate_local_media_to_cloudinary
+
+        report = migrate_local_media_to_cloudinary(dry_run=dry_run)
+        click.echo(
+            f"Cloudinary media migration (dry_run={dry_run}): "
+            f"uploaded={len(report['uploaded'])}, "
+            f"skipped={len(report['skipped'])}, "
+            f"errors={len(report['errors'])}"
+        )
+        for item in report["uploaded"]:
+            click.echo(f"  UPLOADED slot={item['slot_type']} branch_id={item.get('branch_id')} file={item['file']} url={item.get('url', '(dry-run)')}")
+        for err in report["errors"]:
+            click.echo(f"  ERROR: {err}", err=True)
+        if report["errors"]:
+            raise SystemExit(1)

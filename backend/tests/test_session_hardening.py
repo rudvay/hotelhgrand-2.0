@@ -395,6 +395,54 @@ class TestSessionAndAuthorizationHardening(unittest.TestCase):
             403,
         )
 
+    def test_simultaneous_owner_and_multi_manager_sessions_independent_logout_and_isolation(self):
+        owner_tok = self._login("owner@hotelhgrand.in", "OwnerPassword!123", "owner")
+        mgr_a_tok = self._login("mgr.a@hotelhgrand.in", "ManagerPassword!123", "branch_manager")
+        mgr_b_tok = self._login("mgr.b@hotelhgrand.in", "ManagerPassword!123", "branch_manager")
+
+        owner_hdrs = self._headers(owner_tok["access_token"])
+        mgr_a_hdrs = self._headers(mgr_a_tok["access_token"])
+        mgr_b_hdrs = self._headers(mgr_b_tok["access_token"])
+
+        # All 3 concurrent sessions are active with independent identities and RBAC
+        self.assertEqual(self.client.get("/api/auth/me", headers=owner_hdrs).get_json()["user"]["role"], "owner")
+        self.assertEqual(self.client.get("/api/auth/me", headers=mgr_a_hdrs).get_json()["user"]["branch_id"], self.branch_a.id)
+        self.assertEqual(self.client.get("/api/auth/me", headers=mgr_b_hdrs).get_json()["user"]["branch_id"], self.branch_b.id)
+
+        # Cross-branch isolation strictly enforced while owner accesses all branches
+        self.assertEqual(self.client.get("/api/auth/branch-managers", headers=owner_hdrs).status_code, 200)
+        self.assertEqual(self.client.get("/api/auth/branch-managers", headers=mgr_a_hdrs).status_code, 403)
+        self.assertEqual(self.client.get(f"/api/bookings?branch_id={self.branch_b.id}", headers=mgr_a_hdrs).status_code, 403)
+        self.assertEqual(self.client.get(f"/api/bookings?branch_id={self.branch_a.id}", headers=mgr_b_hdrs).status_code, 403)
+
+        # Owner logs out -> both managers remain completely active and functional
+        self.assertEqual(
+            self.client.post(
+                "/api/auth/logout",
+                headers=owner_hdrs,
+                json={"refresh_token": owner_tok["refresh_token"]},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(self.client.get("/api/auth/me", headers=owner_hdrs).status_code, 401)
+        self.assertEqual(self.client.get("/api/auth/me", headers=mgr_a_hdrs).status_code, 200)
+        self.assertEqual(self.client.get("/api/auth/me", headers=mgr_b_hdrs).status_code, 200)
+
+        # Owner logs back in and Manager A logs out -> Owner & Manager B remain active
+        owner_tok2 = self._login("owner@hotelhgrand.in", "OwnerPassword!123", "owner")
+        owner_hdrs2 = self._headers(owner_tok2["access_token"])
+        self.assertEqual(
+            self.client.post(
+                "/api/auth/logout",
+                headers=mgr_a_hdrs,
+                json={"refresh_token": mgr_a_tok["refresh_token"]},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(self.client.get("/api/auth/me", headers=mgr_a_hdrs).status_code, 401)
+        self.assertEqual(self.client.get("/api/auth/me", headers=owner_hdrs2).status_code, 200)
+        self.assertEqual(self.client.get("/api/auth/me", headers=mgr_b_hdrs).status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

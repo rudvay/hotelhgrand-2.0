@@ -47,11 +47,21 @@ export function registerUnauthorizedHandler(handler: UnauthorizedHandler | null)
   onUnauthorizedCallback = handler;
 }
 
-export function getStoredTokens(): AuthTokens | null {
-  if (typeof window === "undefined" || !window.localStorage) {
+function getTokenStorage(): Storage | null {
+  if (typeof window === "undefined") {
     return null;
   }
-  const raw = window.localStorage.getItem(AUTH_STORAGE_KEY);
+  // Prefer per-tab sessionStorage so Owner and Manager sessions in separate tabs
+  // never overwrite each other; fall back to localStorage when sessionStorage is absent.
+  return window.sessionStorage ?? window.localStorage ?? null;
+}
+
+export function getStoredTokens(): AuthTokens | null {
+  const storage = getTokenStorage();
+  if (!storage) {
+    return null;
+  }
+  const raw = storage.getItem(AUTH_STORAGE_KEY);
   if (!raw) {
     return null;
   }
@@ -70,14 +80,16 @@ export function getStoredTokens(): AuthTokens | null {
 }
 
 export function setStoredTokens(tokens: AuthTokens): void {
-  if (typeof window !== "undefined" && window.localStorage) {
-    window.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(tokens));
+  const storage = getTokenStorage();
+  if (storage) {
+    storage.setItem(AUTH_STORAGE_KEY, JSON.stringify(tokens));
   }
 }
 
 export function clearStoredTokens(): void {
-  if (typeof window !== "undefined" && window.localStorage) {
-    window.localStorage.removeItem(AUTH_STORAGE_KEY);
+  const storage = getTokenStorage();
+  if (storage) {
+    storage.removeItem(AUTH_STORAGE_KEY);
   }
 }
 

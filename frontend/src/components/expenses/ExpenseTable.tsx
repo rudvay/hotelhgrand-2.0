@@ -16,6 +16,7 @@ export interface ExpenseTableProps {
   error?: string | null;
   hasActiveFilters?: boolean;
   busyExpenseId?: number | null;
+  readOnlyDemo?: boolean;
   onTabChange: (tab: ExpenseTabView) => void;
   onRetry?: () => void;
   onClearFilters?: () => void;
@@ -34,6 +35,7 @@ export function ExpenseTable({
   error = null,
   hasActiveFilters = false,
   busyExpenseId = null,
+  readOnlyDemo = false,
   onTabChange,
   onRetry,
   onClearFilters,
@@ -225,27 +227,31 @@ export function ExpenseTable({
                               <Eye size={14} aria-hidden="true" />
                               View
                             </Button>
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              disabled={isBusy}
-                              onClick={() => onEdit(expense)}
-                              aria-label={`Edit ${expense.expense_name}`}
-                            >
-                              <Edit3 size={14} aria-hidden="true" />
-                              Edit
-                            </Button>
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              className="ops-btn-danger-outline"
-                              disabled={isBusy}
-                              onClick={() => onRequestDelete(expense)}
-                              aria-label={`Delete ${expense.expense_name}`}
-                            >
-                              <Trash2 size={14} aria-hidden="true" />
-                              Delete
-                            </Button>
+                            {!readOnlyDemo ? (
+                              <>
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  disabled={isBusy}
+                                  onClick={() => onEdit(expense)}
+                                  aria-label={`Edit ${expense.expense_name}`}
+                                >
+                                  <Edit3 size={14} aria-hidden="true" />
+                                  Edit
+                                </Button>
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  className="ops-btn-danger-outline"
+                                  disabled={isBusy}
+                                  onClick={() => onRequestDelete(expense)}
+                                  aria-label={`Delete ${expense.expense_name}`}
+                                >
+                                  <Trash2 size={14} aria-hidden="true" />
+                                  Delete
+                                </Button>
+                              </>
+                            ) : null}
                           </div>
                         </td>
                       </tr>
@@ -334,20 +340,24 @@ export function ExpenseTable({
                       <Eye size={14} aria-hidden="true" />
                       View
                     </Button>
-                    <Button variant="secondary" size="sm" disabled={isBusy} onClick={() => onEdit(expense)}>
-                      <Edit3 size={14} aria-hidden="true" />
-                      Edit
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      className="ops-btn-danger-outline"
-                      disabled={isBusy}
-                      onClick={() => onRequestDelete(expense)}
-                    >
-                      <Trash2 size={14} aria-hidden="true" />
-                      Delete
-                    </Button>
+                    {!readOnlyDemo ? (
+                      <>
+                        <Button variant="secondary" size="sm" disabled={isBusy} onClick={() => onEdit(expense)}>
+                          <Edit3 size={14} aria-hidden="true" />
+                          Edit
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          className="ops-btn-danger-outline"
+                          disabled={isBusy}
+                          onClick={() => onRequestDelete(expense)}
+                        >
+                          <Trash2 size={14} aria-hidden="true" />
+                          Delete
+                        </Button>
+                      </>
+                    ) : null}
                   </div>
                 </article>
               );

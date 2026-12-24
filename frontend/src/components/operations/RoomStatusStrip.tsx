@@ -4,6 +4,7 @@ import { getRoomStatusLabel, type RoomStatusSummary } from "../../utils/operatio
 
 export interface RoomStatusStripProps {
   summary: RoomStatusSummary;
+  reservedRooms?: number;
   title?: string;
   subtitle?: string;
   action?: ReactNode;
@@ -18,6 +19,7 @@ interface StatusTileConfig {
 
 export function RoomStatusStrip({
   summary,
+  reservedRooms = 0,
   title = "Live Room Operational Status",
   subtitle = "Physical housekeeping and room readiness snapshot, separate from hourly or full-day booking slot availability.",
   action,
@@ -70,6 +72,11 @@ export function RoomStatusStrip({
           <span className="badge badge-navy">
             {summary.activeRooms} active room{summary.activeRooms === 1 ? "" : "s"}
           </span>
+          {reservedRooms > 0 ? (
+            <span className="badge badge-gold">
+              {reservedRooms} reserved future slot{reservedRooms === 1 ? "" : "s"}
+            </span>
+          ) : null}
           {summary.inactiveRooms > 0 ? (
             <span className="badge badge-non-ac">
               {summary.inactiveRooms} inactive excluded

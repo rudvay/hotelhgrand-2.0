@@ -516,7 +516,9 @@ class TestAvailabilityAndDoubleBookingPrevention(unittest.TestCase):
         self.assertEqual(adj_res.get_json()["available_count"], 1)
 
     def test_cancel_no_show_and_checkout_release_availability(self):
-        t_in = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
+        t_in = (datetime.now(timezone.utc) + timedelta(days=3)).replace(
+            hour=10, minute=0, second=0, microsecond=0
+        )
         t_out = t_in + timedelta(hours=3)
 
         # 1) Create & confirm -> unavailable -> cancel -> available again

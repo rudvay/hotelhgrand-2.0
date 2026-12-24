@@ -259,6 +259,14 @@ def _build_filtered_expense_stmt():
     if branch_err is not None:
         return None, None, branch_err
 
+    payment_method, pm_err = _validate_optional_text(
+        request.args.get("payment_method"),
+        "payment_method",
+        max_length=40,
+    )
+    if pm_err is not None:
+        return None, None, pm_err
+
     date_from, from_err = _parse_expense_date(
         request.args.get("date_from"),
         "date_from",
@@ -301,6 +309,8 @@ def _build_filtered_expense_stmt():
         stmt = stmt.where(Expense.expense_type == expense_type)
     if branch_id is not None:
         stmt = stmt.where(Expense.branch_id == branch_id)
+    if payment_method is not None:
+        stmt = stmt.where(Expense.payment_method == payment_method)
     if date_from is not None:
         stmt = stmt.where(Expense.expense_date >= date_from)
     if date_to is not None:
@@ -311,6 +321,7 @@ def _build_filtered_expense_stmt():
         "category": category,
         "expense_type": expense_type,
         "branch_id": branch_id,
+        "payment_method": payment_method,
         "date_from": date_from.isoformat() if date_from else None,
         "date_to": date_to.isoformat() if date_to else None,
     }
@@ -404,6 +415,11 @@ def get_expense_summary():
     monthly_branch_totals: dict[str, Decimal] = defaultdict(lambda: ZERO_MONEY)
     monthly_company_totals: dict[str, Decimal] = defaultdict(lambda: ZERO_MONEY)
     monthly_counts: dict[str, int] = defaultdict(int)
+    monthly_category_totals: dict[str, dict[str, Decimal]] = defaultdict(
+        lambda: defaultdict(lambda: ZERO_MONEY)
+    )
+    payment_method_totals: dict[str, Decimal] = defaultdict(lambda: ZERO_MONEY)
+    payment_method_counts: dict[str, int] = defaultdict(int)
 
     for exp in expenses:
         amt = _to_money_decimal(exp.amount)
@@ -412,8 +428,15 @@ def get_expense_summary():
         category_totals[exp.category] = (category_totals[exp.category] + amt).quantize(CENT)
         category_counts[exp.category] += 1
 
+        pm_label = (exp.payment_method or "Unspecified").strip() or "Unspecified"
+        payment_method_totals[pm_label] = (payment_method_totals[pm_label] + amt).quantize(CENT)
+        payment_method_counts[pm_label] += 1
+
         month_key = exp.expense_date.strftime("%Y-%m")
         monthly_counts[month_key] += 1
+        monthly_category_totals[month_key][exp.category] = (
+            monthly_category_totals[month_key][exp.category] + amt
+        ).quantize(CENT)
 
         if exp.expense_type == "branch":
             branch_total = (branch_total + amt).quantize(CENT)
@@ -473,6 +496,7 @@ def get_expense_summary():
     )
 
     monthly_trend = []
+    monthly_category_matrix = []
     for month_key in sorted(monthly_counts.keys()):
         b_amt = monthly_branch_totals[month_key]
         c_amt = monthly_company_totals[month_key]
@@ -489,6 +513,29 @@ def get_expense_summary():
                 "count": monthly_counts[month_key],
             }
         )
+        monthly_category_matrix.append(
+            {
+                "month": month_key,
+                "label": month_label,
+                "total_amount": float(m_total),
+                "categories": {
+                    cat: float(cat_amt)
+                    for cat, cat_amt in sorted(monthly_category_totals[month_key].items())
+                },
+            }
+        )
+
+    by_payment_method = sorted(
+        (
+            {
+                "payment_method": pm,
+                "total_amount": float(pm_total),
+                "count": payment_method_counts[pm],
+            }
+            for pm, pm_total in payment_method_totals.items()
+        ),
+        key=lambda item: (-item["total_amount"], item["payment_method"]),
+    )
 
     if total_expenses > ZERO_MONEY:
         branch_pct = float(((branch_total / total_expenses) * Decimal("100")).quantize(CENT))
@@ -496,6 +543,12 @@ def get_expense_summary():
     else:
         branch_pct = 0.0
         company_pct = 0.0
+
+    avg_monthly = (
+        float((total_expenses / Decimal(len(monthly_trend))).quantize(CENT))
+        if monthly_trend
+        else 0.0
+    )
 
     return (
         jsonify(
@@ -510,7 +563,14 @@ def get_expense_summary():
                 "company_wide_record_count": company_wide_count,
                 "by_category": by_category,
                 "by_branch": by_branch,
+                "by_payment_method": by_payment_method,
                 "monthly_trend": monthly_trend,
+                "monthly_category_matrix": monthly_category_matrix,
+                "highlights": {
+                    "average_monthly_expense": avg_monthly,
+                    "highest_spending_category": by_category[0] if by_category else None,
+                    "highest_spending_branch": by_branch[0] if by_branch else None,
+                },
                 "type_comparison": {
                     "branch_total": float(branch_total),
                     "company_wide_total": float(company_wide_total),

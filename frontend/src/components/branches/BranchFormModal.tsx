@@ -66,6 +66,8 @@ export function BranchFormModal({ isOpen, branch, onClose, onSaved }: BranchForm
           whatsapp: values.whatsapp.trim() || null,
           email: values.email.trim() || null,
           google_maps_url: values.google_maps_url.trim() || null,
+          latitude: (values.latitude ?? "").trim() ? Number(values.latitude.trim()) : null,
+          longitude: (values.longitude ?? "").trim() ? Number(values.longitude.trim()) : null,
         });
         onSaved(res.branch, res.message);
       } else {
@@ -81,6 +83,8 @@ export function BranchFormModal({ isOpen, branch, onClose, onSaved }: BranchForm
           whatsapp: values.whatsapp.trim() || null,
           email: values.email.trim() || null,
           google_maps_url: values.google_maps_url.trim() || null,
+          latitude: (values.latitude ?? "").trim() ? Number(values.latitude.trim()) : null,
+          longitude: (values.longitude ?? "").trim() ? Number(values.longitude.trim()) : null,
         });
         onSaved(res.branch, res.message);
       }
@@ -237,6 +241,34 @@ export function BranchFormModal({ isOpen, branch, onClose, onSaved }: BranchForm
                 onChange={(e) => setValues({ ...values, google_maps_url: e.target.value })}
               />
               {errors.google_maps_url ? <span className="field-error">{errors.google_maps_url}</span> : null}
+            </div>
+
+            <div className="field-group">
+              <label htmlFor="branch-form-latitude" className="field-label">Latitude</label>
+              <input
+                id="branch-form-latitude"
+                type="text"
+                inputMode="decimal"
+                className="input"
+                placeholder="e.g. 17.3257908"
+                value={values.latitude ?? ""}
+                onChange={(e) => setValues({ ...values, latitude: e.target.value })}
+              />
+              {errors.latitude ? <span className="field-error">{errors.latitude}</span> : null}
+            </div>
+
+            <div className="field-group">
+              <label htmlFor="branch-form-longitude" className="field-label">Longitude</label>
+              <input
+                id="branch-form-longitude"
+                type="text"
+                inputMode="decimal"
+                className="input"
+                placeholder="e.g. 78.5574845"
+                value={values.longitude ?? ""}
+                onChange={(e) => setValues({ ...values, longitude: e.target.value })}
+              />
+              {errors.longitude ? <span className="field-error">{errors.longitude}</span> : null}
             </div>
           </div>
 

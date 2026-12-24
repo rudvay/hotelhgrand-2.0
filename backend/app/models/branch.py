@@ -22,6 +22,8 @@ class Branch(TimestampMixin, db.Model):
     whatsapp = db.Column(db.String(20), nullable=True)
     email = db.Column(db.String(120), nullable=True)
     google_maps_url = db.Column(db.String(500), nullable=True)
+    latitude = db.Column(db.Numeric(10, 7), nullable=True)
+    longitude = db.Column(db.Numeric(10, 7), nullable=True)
     is_active = db.Column(db.Boolean, nullable=False, default=True, server_default=sa.true())
 
     managers = db.relationship(

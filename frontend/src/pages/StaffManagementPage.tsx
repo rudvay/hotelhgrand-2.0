@@ -54,6 +54,7 @@ export interface StaffManagementViewProps {
   onCloseFormModal: () => void;
   onFormSaved: (saved: BranchManagerRecord, message: string) => void;
   onCloseDetailModal: () => void;
+  onPasswordResetSuccess?: (updated: BranchManagerRecord) => void;
   onRequestStatusToggle: (manager: BranchManagerRecord) => void;
   onConfirmDeactivate: () => void;
   onCancelDeactivate: () => void;
@@ -88,6 +89,7 @@ export function StaffManagementView({
   onCloseFormModal,
   onFormSaved,
   onCloseDetailModal,
+  onPasswordResetSuccess,
   onRequestStatusToggle,
   onConfirmDeactivate,
   onCancelDeactivate,
@@ -337,6 +339,7 @@ export function StaffManagementView({
         onClose={onCloseDetailModal}
         onEdit={onOpenEdit}
         onRequestStatusToggle={onRequestStatusToggle}
+        onPasswordResetSuccess={onPasswordResetSuccess}
       />
 
       <StaffStatusConfirmModal
@@ -469,6 +472,14 @@ export function StaffManagementPage() {
     [executeStatusChange]
   );
 
+  const handlePasswordResetSuccess = useCallback(
+    (updated: BranchManagerRecord) => {
+      setDetailManager(updated);
+      managersState.reload();
+    },
+    [managersState]
+  );
+
   const handleConfirmDeactivate = useCallback(() => {
     if (!confirmDeactivateManager) {
       return;
@@ -509,6 +520,7 @@ export function StaffManagementPage() {
       }}
       onFormSaved={handleFormSaved}
       onCloseDetailModal={() => setDetailManager(null)}
+      onPasswordResetSuccess={handlePasswordResetSuccess}
       onRequestStatusToggle={handleRequestStatusToggle}
       onConfirmDeactivate={handleConfirmDeactivate}
       onCancelDeactivate={() => {

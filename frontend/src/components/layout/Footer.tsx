@@ -1,6 +1,6 @@
 import { Clock, ShieldCheck } from "lucide-react";
 import { Link } from "react-router-dom";
-import { HOTEL_BRAND_ASSETS } from "../../utils/hotelMedia";
+import { useHotelMedia } from "../../context/MediaContext";
 
 const PROPERTY_LINKS = [
   { id: 1, name: "Hastinapuram" },
@@ -10,6 +10,7 @@ const PROPERTY_LINKS = [
 ];
 
 export function Footer() {
+  const { logoUrl } = useHotelMedia();
   return (
     <footer className="site-footer">
       <div className="container">
@@ -18,7 +19,7 @@ export function Footer() {
             <Link to="/" className="brand-mark" style={{ marginBottom: "10px" }}>
               <span className="brand-crest">
                 <img
-                  src={HOTEL_BRAND_ASSETS.logo}
+                  src={logoUrl}
                   alt="HotelHGrand logo"
                   className="brand-crest-img"
                 />
@@ -55,7 +56,9 @@ export function Footer() {
             <nav className="footer-col-list" aria-label="Footer">
               <Link to="/">Home</Link>
               <Link to="/#about">About</Link>
-              <Link to="/categories">Rooms</Link>
+              <Link to="/branches">Branches &amp; Map</Link>
+              <Link to="/categories">Rooms &amp; Book Now</Link>
+              <Link to="/bookings/lookup">Retrieve Booking</Link>
               <Link to="/#facilities">Facilities</Link>
               <Link to="/#gallery">Gallery</Link>
               <Link to="/#contact">Contact</Link>

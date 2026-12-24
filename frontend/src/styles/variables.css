@@ -1,152 +1,157 @@
 :root {
-  /* Refined Luxury Hospitality Four-Gradient Palette
-     Midnight Navy (#080F2E), Royal Sapphire (#14245A), Amethyst (#6848C7),
-     Soft Violet (#A993FF), Champagne Gold (#D9BD8A), Pearl Lavender (#F2EAF2) */
-  --palette-midnight-navy: #080f2e;
-  --palette-royal-sapphire: #14245a;
-  --palette-amethyst: #6848c7;
-  --palette-soft-violet: #a993ff;
-  --palette-champagne-gold: #d9bd8a;
-  --palette-pearl-lavender: #f2eaf2;
+  /* Classic Luxury — Navy, Champagne Gold & Ivory Design Tokens */
+  --palette-primary-navy: #142d4e;
+  --palette-primary-hover: #1d3c62;
+  --palette-midnight-navy: #0b1628;
+  --palette-champagne-gold: #c5a46d;
+  --palette-gold-hover: #b39159;
+  --palette-gold-soft: #f1e8d8;
+  --palette-ivory: #f6f4ef;
+  --palette-white: #ffffff;
+  --palette-deep-slate: #26384d;
 
-  /* Recognizable Four-Gradient Luxury Progression */
-  --gradient-1: linear-gradient(135deg, #f2eaf2 0%, #e2d4f0 100%);
-  --gradient-2: linear-gradient(135deg, #a993ff 0%, #6848c7 100%);
-  --gradient-3: linear-gradient(135deg, #d9bd8a 0%, #a993ff 52%, #6848c7 100%);
-  --gradient-4: linear-gradient(135deg, #6848c7 0%, #14245a 58%, #080f2e 100%);
-  --gradient-midnight: linear-gradient(165deg, #14245a 0%, #080f2e 74%);
+  --palette-main-text: #292d32;
+  --palette-secondary-text: #697586;
+  --palette-muted-text: #8993a1;
+  --palette-border: #e3e6ea;
+  --palette-strong-border: #c8cfd8;
 
-  --color-primary: #6848c7;
-  --color-on-primary: #f2eaf2;
-  --color-primary-hover: #5738b5;
-  --color-primary-active: #14245a;
-  --color-primary-deep: #080f2e;
-  --color-primary-soft: rgba(104, 72, 199, 0.12);
-  --color-secondary: #14245a;
+  /* Brand & Action Tokens */
+  --color-primary: #142d4e;
+  --color-primary-hover: #1d3c62;
+  --color-primary-active: #0b1628;
+  --color-primary-deep: #0b1628;
+  --color-on-primary: #ffffff;
+  --color-primary-soft: rgba(20, 45, 78, 0.08);
+  --color-secondary: #26384d;
 
-  --color-accent: #6848c7;
-  --color-accent-strong: #a993ff;
-  --color-accent-text: #14245a;
-  --color-accent-on-dark: #d9bd8a;
-  --color-accent-soft: rgba(169, 147, 255, 0.16);
+  --color-navy: #142d4e;
+  --color-navy-hover: #1d3c62;
+  --color-navy-deep: #0b1628;
 
-  /* Semantic Token Aliases */
-  --color-navy: var(--palette-midnight-navy);
-  --color-navy-hover: var(--palette-royal-sapphire);
-  --color-navy-deep: var(--palette-midnight-navy);
-  --color-gold: var(--palette-champagne-gold);
-  --color-gold-strong: #c5a46d;
-  --color-gold-text: #14245a;
-  --color-gold-soft: rgba(217, 189, 138, 0.18);
+  --color-gold: #c5a46d;
+  --color-gold-hover: #b39159;
+  --color-gold-strong: #b39159;
+  --color-gold-soft: #f1e8d8;
+  --color-gold-text: #142d4e;
 
-  /* Surfaces & Typography (Light Mode — Pearl Lavender Canvas) */
-  --color-bg: #f2eaf2;
+  --color-accent: #c5a46d;
+  --color-accent-strong: #b39159;
+  --color-accent-text: #142d4e;
+  --color-accent-on-dark: #c5a46d;
+  --color-accent-soft: #f1e8d8;
+
+  /* Surfaces & Typography (Classic Light Theme) */
+  --color-bg: #f6f4ef;
   --color-surface: #ffffff;
-  --color-surface-muted: #e7dce9;
-  --color-surface-elevated: #faf6fa;
-  --color-hero-start: #080f2e;
-  --color-hero-mid: #14245a;
-  --color-hero-end: #6848c7;
-  --color-overlay: rgba(8, 15, 46, 0.78);
+  --color-surface-muted: #eeebe3;
+  --color-surface-elevated: #ffffff;
+  --color-hero-start: #0b1628;
+  --color-hero-mid: #142d4e;
+  --color-hero-end: #26384d;
+  --color-overlay: rgba(11, 22, 40, 0.78);
 
-  --color-text: #080f2e;
-  --color-text-secondary: #14245a;
-  --color-text-muted: #4b4770;
-  --color-border: rgba(20, 36, 90, 0.14);
-  --color-border-strong: rgba(20, 36, 90, 0.28);
+  --color-text: #292d32;
+  --color-text-secondary: #697586;
+  --color-text-muted: #8993a1;
+  --color-border: #e3e6ea;
+  --color-border-strong: #c8cfd8;
 
-  /* Harmonized Semantic Status Colors */
-  --color-success: #15803d;
-  --color-success-soft: rgba(21, 128, 61, 0.12);
-  --color-warning: #b45309;
-  --color-warning-soft: rgba(180, 83, 9, 0.13);
-  --color-danger: #dc2626;
-  --color-danger-soft: rgba(220, 38, 38, 0.12);
-  --color-info: #6848c7;
-  --color-info-soft: rgba(104, 72, 199, 0.12);
+  /* Semantic Status Colors */
+  --color-success: #24734a;
+  --color-success-soft: rgba(36, 115, 74, 0.12);
+  --color-warning: #a86d16;
+  --color-warning-soft: rgba(168, 109, 22, 0.13);
+  --color-danger: #b33b3b;
+  --color-danger-soft: rgba(179, 59, 59, 0.12);
+  --color-info: #315e89;
+  --color-info-soft: rgba(49, 94, 137, 0.12);
 
-  /* Editorial Serif + Clean Sans Typography */
+  /* Classic Hospitality Typography */
+  --font-display: "Playfair Display", Georgia, serif;
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-display: "Cormorant Garamond", "Playfair Display", Georgia, serif;
 
-  /* 8px Spacing Scale */
+  /* Consistent Spacing Scale: 4, 8, 12, 16, 24, 32, 48, 64px */
   --space-1: 4px;
   --space-2: 8px;
+  --space-12: 12px;
   --space-3: 16px;
   --space-4: 24px;
   --space-5: 32px;
-  --space-6: 40px;
+  --space-6: 48px;
   --space-7: 48px;
   --space-8: 64px;
-  --space-10: 88px;
+  --space-10: 64px;
 
-  /* Radii & Shapes */
-  --radius-sm: 10px;
+  /* Radii: 6, 8, 12, 16px */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 16px;
   --radius-pill: 9999px;
 
   /* Subtle Hospitality Elevation */
-  --shadow-sm: 0 2px 10px rgba(8, 15, 46, 0.06);
-  --shadow-md: 0 12px 28px rgba(8, 15, 46, 0.11);
-  --shadow-lg: 0 22px 44px rgba(8, 15, 46, 0.18);
+  --shadow-sm: 0 2px 10px rgba(11, 22, 40, 0.06);
+  --shadow-md: 0 10px 26px rgba(11, 22, 40, 0.1);
+  --shadow-lg: 0 18px 40px rgba(11, 22, 40, 0.15);
 
-  /* Smooth Motion Curves */
+  /* Motion: 150-220ms */
   --ease-editorial: cubic-bezier(0.215, 0.61, 0.355, 1);
-  --transition-fast: 180ms cubic-bezier(0.215, 0.61, 0.355, 1);
-  --transition-base: 300ms cubic-bezier(0.215, 0.61, 0.355, 1);
+  --transition-fast: 150ms cubic-bezier(0.215, 0.61, 0.355, 1);
+  --transition-base: 220ms cubic-bezier(0.215, 0.61, 0.355, 1);
 
   /* Layout */
-  --container-max: 1260px;
+  --container-max: 1200px;
   --header-height: 76px;
   --sidebar-width: 268px;
 }
 
+/* Optional Midnight Staff Workspace Theme (harmonized strictly with Navy, Gold & Slate) */
 [data-theme="dark"] {
-  /* Midnight Navy & Royal Sapphire Surfaces with Amethyst/Violet Highlights & Champagne Accents */
-  --color-bg: #080f2e;
-  --color-surface: #14245a;
-  --color-surface-muted: #0b143c;
-  --color-surface-elevated: #1b2f70;
-  --color-hero-start: #080f2e;
-  --color-hero-mid: #14245a;
-  --color-hero-end: #6848c7;
-  --color-overlay: rgba(8, 15, 46, 0.84);
+  --color-bg: #0b1628;
+  --color-surface: #142d4e;
+  --color-surface-muted: #11233d;
+  --color-surface-elevated: #1d3c62;
+  --color-hero-start: #0b1628;
+  --color-hero-mid: #142d4e;
+  --color-hero-end: #26384d;
+  --color-overlay: rgba(11, 22, 40, 0.86);
 
-  --color-text: #f2eaf2;
-  --color-text-secondary: #e1d7ea;
-  --color-text-muted: #c2b6dc;
-  --color-border: rgba(169, 147, 255, 0.22);
-  --color-border-strong: rgba(217, 189, 138, 0.38);
+  --color-text: #f6f4ef;
+  --color-text-secondary: #e3e6ea;
+  --color-text-muted: #c8cfd8;
+  --color-border: rgba(200, 207, 216, 0.22);
+  --color-border-strong: rgba(197, 164, 109, 0.42);
 
-  --color-primary: #6848c7;
-  --color-on-primary: #f2eaf2;
-  --color-primary-hover: #7c5ce0;
-  --color-primary-active: #a993ff;
-  --color-primary-deep: #080f2e;
-  --color-primary-soft: rgba(169, 147, 255, 0.2);
+  --color-primary: #1d3c62;
+  --color-primary-hover: #26384d;
+  --color-primary-active: #c5a46d;
+  --color-primary-deep: #0b1628;
+  --color-on-primary: #ffffff;
+  --color-primary-soft: rgba(197, 164, 109, 0.16);
 
-  --color-accent: #a993ff;
-  --color-accent-strong: #d9bd8a;
-  --color-accent-text: #f2eaf2;
-  --color-accent-on-dark: #d9bd8a;
-  --color-accent-soft: rgba(169, 147, 255, 0.16);
+  --color-accent: #c5a46d;
+  --color-accent-strong: #b39159;
+  --color-accent-text: #f6f4ef;
+  --color-accent-on-dark: #c5a46d;
+  --color-accent-soft: rgba(197, 164, 109, 0.18);
 
-  --color-gold: #d9bd8a;
-  --color-gold-strong: #f2eaf2;
-  --color-gold-text: #d9bd8a;
-  --color-gold-soft: rgba(217, 189, 138, 0.16);
+  --color-gold: #c5a46d;
+  --color-gold-hover: #b39159;
+  --color-gold-strong: #f1e8d8;
+  --color-gold-text: #f1e8d8;
+  --color-gold-soft: rgba(197, 164, 109, 0.2);
 
-  --color-success: #4ade80;
-  --color-success-soft: rgba(74, 222, 128, 0.15);
-  --color-warning: #fbbf24;
-  --color-warning-soft: rgba(251, 191, 36, 0.16);
-  --color-danger: #f87171;
-  --color-danger-soft: rgba(248, 113, 113, 0.16);
-  --color-info: #a993ff;
-  --color-info-soft: rgba(169, 147, 255, 0.18);
+  --color-success: #45a373;
+  --color-success-soft: rgba(36, 115, 74, 0.22);
+  --color-warning: #d99b38;
+  --color-warning-soft: rgba(168, 109, 22, 0.24);
+  --color-danger: #df6b6b;
+  --color-danger-soft: rgba(179, 59, 59, 0.24);
+  --color-info: #6e9cc9;
+  --color-info-soft: rgba(49, 94, 137, 0.24);
 
-  --shadow-sm: 0 4px 14px rgba(5, 10, 34, 0.32);
-  --shadow-md: 0 14px 32px rgba(4, 8, 28, 0.44);
-  --shadow-lg: 0 24px 48px rgba(3, 6, 22, 0.56);
+  --shadow-sm: 0 4px 14px rgba(7, 14, 26, 0.28);
+  --shadow-md: 0 12px 28px rgba(7, 14, 26, 0.4);
+  --shadow-lg: 0 20px 42px rgba(5, 11, 20, 0.5);
 }

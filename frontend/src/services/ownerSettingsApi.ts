@@ -1,11 +1,22 @@
-import { apiDelete, apiGet, apiPatch, apiPost, clearStoredTokens, getStoredTokens } from "./api.ts";
+import {
+  apiDelete,
+  apiGet,
+  apiPatch,
+  apiPost,
+  apiPut,
+  clearStoredTokens,
+  getStoredTokens,
+  setStoredTokens,
+} from "./api.ts";
 import type {
   ChangeOwnerPasswordPayload,
   ChangeOwnerPasswordResponse,
   OwnerSettingsData,
   OwnerSettingsResponse,
   RequestOwnerEmailChangePayload,
+  TestSmtpEmailResponse,
   UpdateOwnerProfilePayload,
+  UpdateSmtpSettingsPayload,
   VerifyOwnerEmailChangePayload,
 } from "../types/api";
 
@@ -40,9 +51,16 @@ export async function requestOwnerEmailChange(
 export async function verifyOwnerEmailChange(
   payload: VerifyOwnerEmailChangePayload
 ): Promise<OwnerSettingsResponse> {
-  return apiPost<OwnerSettingsResponse>("/auth/owner/settings/email/verify", payload, {
+  const response = await apiPost<OwnerSettingsResponse>("/auth/owner/settings/email/verify", payload, {
     auth: true,
   });
+  if (response.access_token && response.refresh_token) {
+    setStoredTokens({
+      access_token: response.access_token,
+      refresh_token: response.refresh_token,
+    });
+  }
+  return response;
 }
 
 /** Cancel any pending unverified email change (Owner-only). */
@@ -68,4 +86,24 @@ export async function changeOwnerPassword(
   );
   clearStoredTokens();
   return response;
+}
+
+/** Validate and save Owner SMTP configuration securely on server (Owner-only). */
+export async function saveOwnerSmtpSettings(
+  payload: UpdateSmtpSettingsPayload
+): Promise<OwnerSettingsResponse> {
+  return apiPut<OwnerSettingsResponse>("/auth/owner/settings/smtp", payload, {
+    auth: true,
+  });
+}
+
+/** Send a test email to an explicit recipient using current Owner SMTP config (Owner-only). */
+export async function sendOwnerSmtpTestEmail(
+  recipientEmail: string
+): Promise<TestSmtpEmailResponse> {
+  return apiPost<TestSmtpEmailResponse>(
+    "/auth/owner/settings/smtp/test",
+    { recipient_email: recipientEmail },
+    { auth: true }
+  );
 }

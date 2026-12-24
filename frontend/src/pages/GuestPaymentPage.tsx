@@ -139,6 +139,9 @@ export function GuestPaymentPageView({
             message={`We could not verify an active guest access session for booking ${bookingReference} in this browser tab. For your security, please return from the tab where you created the reservation or contact the hotel front desk with your booking reference.`}
           />
           <div className="booking-actions-row" style={{ marginTop: "16px", justifyContent: "flex-start" }}>
+            <ButtonLink to="/bookings/lookup" variant="primary">
+              Retrieve Booking Details
+            </ButtonLink>
             <ButtonLink to="/categories" variant="secondary">
               Browse Categories
             </ButtonLink>
@@ -224,7 +227,10 @@ export function GuestPaymentPageView({
     !hasUnresolvedVerification &&
     (!modalDismissedAfterAttempt || !latestAttempt.gateway_payment_id);
 
+  const isGatewayPaused = paymentStatus.gateway_configured === false;
+
   const canInitiatePayment =
+    !isGatewayPaused &&
     (uiState === "unpaid" ||
       (uiState === "failed" && retryEligibility.allowed) ||
       canResumePendingOrder) &&
@@ -306,6 +312,25 @@ export function GuestPaymentPageView({
                     </span>
                   </div>
                 </div>
+
+                {isGatewayPaused &&
+                uiState !== "paid" &&
+                uiState !== "cancelled" &&
+                uiState !== "late_payment_review" ? (
+                  <div className="avail-banner avail-banner-warning" role="status">
+                    <div className="avail-banner-title">
+                      <AlertTriangle size={18} aria-hidden="true" />
+                      Online Payment Unavailable — Gateway Configuration Paused
+                    </div>
+                    <p style={{ color: "var(--color-text)" }}>
+                      Razorpay checkout is currently paused while gateway credentials and webhook
+                      verification are being configured. <strong>No payment has been charged</strong>{" "}
+                      for booking <strong>{resolvedBooking.booking_reference}</strong>. Your
+                      reservation details are saved; please check status later once payment activation
+                      is complete or contact the branch front desk.
+                    </p>
+                  </div>
+                ) : null}
 
                 {uiState === "paid" ? (
                   <div className="avail-banner avail-banner-success" role="status">
@@ -530,6 +555,13 @@ export function GuestPaymentPageView({
                       {getLoadingActionLabel(localPhase, uiState, authoritativeDue)}
                     </Button>
                   ) : null}
+
+                  {uiState !== "paid" ? (
+                    <ButtonLink to={confirmationUrl} variant="secondary">
+                      View Booking Summary
+                      <ArrowRight size={15} aria-hidden="true" />
+                    </ButtonLink>
+                  ) : null}
                 </div>
               </CardBody>
             </Card>
@@ -546,8 +578,21 @@ export function GuestPaymentPageView({
                 <span className="brand-crest" aria-hidden="true">
                   HG
                 </span>
-                <div>
-                  <strong>HotelHGrand</strong>
+                <div style={{ flex: 1 }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                    <strong>HotelHGrand</strong>
+                    <span
+                      className={`badge ${
+                        (paymentStatus?.gateway_environment ?? "test") === "live"
+                          ? "badge-success"
+                          : "badge-warning"
+                      }`}
+                    >
+                      {(paymentStatus?.gateway_environment ?? "test") === "live"
+                        ? "Live Checkout"
+                        : "Test Mode"}
+                    </span>
+                  </div>
                   <div className="rate-subtext">Razorpay Standard Checkout</div>
                 </div>
               </div>

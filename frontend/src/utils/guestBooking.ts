@@ -1046,7 +1046,7 @@ export function formatGuestBookingApiError(
     case "room_unavailable":
       return error.message || "This room is currently unavailable for online booking.";
     case "guest_contact_unavailable":
-      return "Unable to proceed with the provided contact details. Please verify your email address and phone number or contact the hotel front desk.";
+      return "Unable to proceed with the provided contact details. Please verify your name, email address, and phone number or contact the hotel front desk.";
     case "rate_limit_exceeded": {
       if (typeof error.retryAfterSeconds === "number" && error.retryAfterSeconds > 0) {
         return `Too many booking attempts. Please wait ${formatRetryWaitPeriod(error.retryAfterSeconds)} and try again.`;

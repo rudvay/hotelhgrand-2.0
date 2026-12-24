@@ -20,6 +20,7 @@ BOOKING_STATUSES = (
     "cancelled",
     "no_show",
 )
+CANCELLATION_INITIATORS = ("customer", "manager", "owner", "system")
 
 
 class Booking(TimestampMixin, db.Model):
@@ -156,6 +157,15 @@ class Booking(TimestampMixin, db.Model):
     pricing_snapshot = db.Column(db.JSON, nullable=True)
     special_requests = db.Column(db.Text, nullable=True)
     cancellation_reason = db.Column(db.Text, nullable=True)
+    cancelled_by = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    cancelled_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    cancellation_initiator = db.Column(db.String(20), nullable=True, index=True)
+    cancellation_source = db.Column(db.String(40), nullable=True, index=True)
     guest_name = db.Column(db.String(120), nullable=True)
     guest_email = db.Column(db.String(255), nullable=True)
     guest_phone = db.Column(db.String(20), nullable=True)
@@ -176,6 +186,11 @@ class Booking(TimestampMixin, db.Model):
         "User",
         back_populates="bookings",
         foreign_keys=[user_id],
+        lazy="select",
+    )
+    cancelled_by_user = db.relationship(
+        "User",
+        foreign_keys=[cancelled_by],
         lazy="select",
     )
     payments = db.relationship(
@@ -228,6 +243,12 @@ class Booking(TimestampMixin, db.Model):
         if status not in BOOKING_STATUSES:
             raise ValueError(
                 f"Invalid booking status {status!r}. Must be one of {BOOKING_STATUSES}."
+            )
+
+        if self.cancellation_initiator is not None and self.cancellation_initiator not in CANCELLATION_INITIATORS:
+            raise ValueError(
+                f"Invalid cancellation_initiator {self.cancellation_initiator!r}. "
+                f"Must be one of {CANCELLATION_INITIATORS}."
             )
 
         if self.check_in_at is None or self.check_out_at is None:

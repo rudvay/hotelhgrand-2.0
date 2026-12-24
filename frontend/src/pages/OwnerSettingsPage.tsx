@@ -22,6 +22,8 @@ import {
   changeOwnerPassword,
   fetchOwnerSettings,
   requestOwnerEmailChange,
+  saveOwnerSmtpSettings,
+  sendOwnerSmtpTestEmail,
   updateOwnerProfile,
   verifyOwnerEmailChange,
 } from "../services/ownerSettingsApi.ts";
@@ -30,9 +32,12 @@ import {
   validateOwnerEmailChangeForm,
   validateOwnerPasswordChangeForm,
   validateOwnerProfileForm,
+  validateOwnerSmtpForm,
+  validateSmtpTestRecipient,
   type OwnerEmailFormErrors,
   type OwnerPasswordFormErrors,
   type OwnerProfileFormErrors,
+  type OwnerSmtpFormErrors,
 } from "../utils/ownerSettings.ts";
 
 export interface OwnerSettingsViewProps {
@@ -62,6 +67,30 @@ export interface OwnerSettingsViewProps {
   passwordFeedback: { type: "success" | "error"; message: string } | null;
   submittingPassword: boolean;
   passwordConfirmModalOpen: boolean;
+  smtpHost?: string;
+  smtpPort?: string;
+  smtpSecurityMode?: "starttls" | "ssl" | "none";
+  smtpFromEmail?: string;
+  smtpUsername?: string;
+  smtpPassword?: string;
+  showSmtpPassword?: boolean;
+  smtpClearPassword?: boolean;
+  smtpTestRecipientEmail?: string;
+  smtpErrors?: OwnerSmtpFormErrors;
+  smtpFeedback?: { type: "success" | "error" | "warning"; message: string } | null;
+  savingSmtp?: boolean;
+  testingSmtp?: boolean;
+  onSmtpHostChange?: (value: string) => void;
+  onSmtpPortChange?: (value: string) => void;
+  onSmtpSecurityModeChange?: (value: "starttls" | "ssl" | "none") => void;
+  onSmtpFromEmailChange?: (value: string) => void;
+  onSmtpUsernameChange?: (value: string) => void;
+  onSmtpPasswordChange?: (value: string) => void;
+  onToggleSmtpPassword?: () => void;
+  onSmtpClearPasswordChange?: (value: boolean) => void;
+  onSmtpTestRecipientChange?: (value: string) => void;
+  onSubmitSmtpSettings?: (event: FormEvent<HTMLFormElement>) => void;
+  onSendSmtpTestEmail?: () => void;
   onRetry: () => void;
   onFullNameChange: (value: string) => void;
   onSubmitProfile: (event: FormEvent<HTMLFormElement>) => void;
@@ -110,6 +139,30 @@ export function OwnerSettingsView({
   passwordFeedback,
   submittingPassword,
   passwordConfirmModalOpen,
+  smtpHost = "",
+  smtpPort = "587",
+  smtpSecurityMode = "starttls",
+  smtpFromEmail = "",
+  smtpUsername = "",
+  smtpPassword = "",
+  showSmtpPassword = false,
+  smtpClearPassword = false,
+  smtpTestRecipientEmail = "",
+  smtpErrors = {},
+  smtpFeedback = null,
+  savingSmtp = false,
+  testingSmtp = false,
+  onSmtpHostChange,
+  onSmtpPortChange,
+  onSmtpSecurityModeChange,
+  onSmtpFromEmailChange,
+  onSmtpUsernameChange,
+  onSmtpPasswordChange,
+  onToggleSmtpPassword,
+  onSmtpClearPasswordChange,
+  onSmtpTestRecipientChange,
+  onSubmitSmtpSettings,
+  onSendSmtpTestEmail,
   onRetry,
   onFullNameChange,
   onSubmitProfile,
@@ -282,9 +335,12 @@ export function OwnerSettingsView({
                     <span>Email delivery provider is not configured</span>
                   </div>
                   <span>
-                    Configure SMTP settings (<code>SMTP_HOST</code> and{" "}
-                    <code>SMTP_FROM_EMAIL</code>) on the backend server to enable login email
-                    verification. Unverified email changes are blocked and your current login email (
+                    Configure SMTP settings below under{" "}
+                    <a href="#owner-smtp-heading" className="inline-link-btn">
+                      SMTP Server Configuration &amp; Verification
+                    </a>{" "}
+                    (or via backend environment variables) to enable login email verification.
+                    Unverified email changes are blocked and your current login email (
                     <strong>{activeUser?.email}</strong>) remains active.
                   </span>
                 </div>
@@ -582,6 +638,253 @@ export function OwnerSettingsView({
                 </div>
               </form>
             </section>
+
+            {/* Section 4: Outgoing Email / SMTP Server Configuration */}
+            <section className="ops-section-card" aria-labelledby="owner-smtp-heading">
+              <div className="ops-section-header">
+                <div className="ops-section-title-group">
+                  <span className="eyebrow">Outgoing Email Delivery</span>
+                  <h2 id="owner-smtp-heading" style={{ fontSize: "1.25rem" }}>
+                    SMTP Server Configuration &amp; Verification
+                  </h2>
+                  <p className="ops-status-note">
+                    Configure SMTP credentials used for verified Owner login email updates and
+                    alerts. Stored SMTP passwords are never displayed or returned by the API.
+                  </p>
+                </div>
+                <span
+                  className={`badge ${emailProviderConfigured ? "badge-success" : "badge-warning"}`}
+                >
+                  {emailProviderConfigured ? "SMTP Active" : "Not Configured"}
+                </span>
+              </div>
+
+              {smtpFeedback ? (
+                <div
+                  className={`avail-banner ${
+                    smtpFeedback.type === "success"
+                      ? "avail-banner-success"
+                      : smtpFeedback.type === "warning"
+                        ? "avail-banner-warning"
+                        : "avail-banner-error"
+                  }`}
+                  role={smtpFeedback.type === "error" ? "alert" : "status"}
+                >
+                  {smtpFeedback.message}
+                </div>
+              ) : null}
+
+              <form
+                onSubmit={onSubmitSmtpSettings ?? ((e) => e.preventDefault())}
+                className="avail-form"
+                noValidate
+              >
+                <div className="form-grid-2">
+                  <div className="field-group">
+                    <label htmlFor="owner-smtp-host" className="field-label">
+                      SMTP Host
+                    </label>
+                    <input
+                      id="owner-smtp-host"
+                      type="text"
+                      className={smtpErrors.host ? "input input-invalid" : "input"}
+                      placeholder="smtp.gmail.com or smtp.sendgrid.net"
+                      value={smtpHost}
+                      onChange={(e) => onSmtpHostChange?.(e.target.value)}
+                      disabled={savingSmtp || testingSmtp}
+                      aria-invalid={Boolean(smtpErrors.host)}
+                    />
+                    {smtpErrors.host ? (
+                      <span className="field-error" role="alert">
+                        {smtpErrors.host}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <div className="field-group">
+                    <label htmlFor="owner-smtp-port" className="field-label">
+                      SMTP Port
+                    </label>
+                    <input
+                      id="owner-smtp-port"
+                      type="number"
+                      min={1}
+                      max={65535}
+                      className={smtpErrors.port ? "input input-invalid" : "input"}
+                      placeholder="587"
+                      value={smtpPort}
+                      onChange={(e) => onSmtpPortChange?.(e.target.value)}
+                      disabled={savingSmtp || testingSmtp}
+                      aria-invalid={Boolean(smtpErrors.port)}
+                    />
+                    {smtpErrors.port ? (
+                      <span className="field-error" role="alert">
+                        {smtpErrors.port}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <div className="field-group">
+                    <label htmlFor="owner-smtp-security" className="field-label">
+                      Transport Security
+                    </label>
+                    <select
+                      id="owner-smtp-security"
+                      className="select"
+                      value={smtpSecurityMode}
+                      onChange={(e) =>
+                        onSmtpSecurityModeChange?.(
+                          e.target.value as "starttls" | "ssl" | "none"
+                        )
+                      }
+                      disabled={savingSmtp || testingSmtp}
+                    >
+                      <option value="starttls">STARTTLS (Recommended · Port 587)</option>
+                      <option value="ssl">Implicit SSL/TLS (Port 465)</option>
+                      <option value="none">Plain / Internal Relay (No TLS)</option>
+                    </select>
+                  </div>
+
+                  <div className="field-group">
+                    <label htmlFor="owner-smtp-from" className="field-label">
+                      Sender &ldquo;From&rdquo; Email
+                    </label>
+                    <input
+                      id="owner-smtp-from"
+                      type="email"
+                      className={smtpErrors.fromEmail ? "input input-invalid" : "input"}
+                      placeholder="reservations@hotelhgrand.in"
+                      value={smtpFromEmail}
+                      onChange={(e) => onSmtpFromEmailChange?.(e.target.value)}
+                      disabled={savingSmtp || testingSmtp}
+                      aria-invalid={Boolean(smtpErrors.fromEmail)}
+                    />
+                    {smtpErrors.fromEmail ? (
+                      <span className="field-error" role="alert">
+                        {smtpErrors.fromEmail}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <div className="field-group">
+                    <label htmlFor="owner-smtp-username" className="field-label">
+                      SMTP Username (Optional)
+                    </label>
+                    <input
+                      id="owner-smtp-username"
+                      type="text"
+                      autoComplete="off"
+                      className="input"
+                      placeholder="SMTP login username or API key ID"
+                      value={smtpUsername}
+                      onChange={(e) => onSmtpUsernameChange?.(e.target.value)}
+                      disabled={savingSmtp || testingSmtp}
+                    />
+                  </div>
+
+                  <div className="field-group">
+                    <label htmlFor="owner-smtp-password" className="field-label">
+                      SMTP Password / App Password
+                      {settings?.smtp?.password_configured ? " (Saved)" : ""}
+                    </label>
+                    <div className="search-input-wrap">
+                      <input
+                        id="owner-smtp-password"
+                        type={showSmtpPassword ? "text" : "password"}
+                        autoComplete="new-password"
+                        className="input"
+                        style={{ paddingRight: "44px" }}
+                        placeholder={
+                          settings?.smtp?.password_configured
+                            ? "•••••••••••• (leave blank to keep saved)"
+                            : "Enter SMTP password or app key"
+                        }
+                        value={smtpPassword}
+                        onChange={(e) => onSmtpPasswordChange?.(e.target.value)}
+                        disabled={savingSmtp || testingSmtp || smtpClearPassword}
+                      />
+                      <button
+                        type="button"
+                        className="search-clear-btn"
+                        onClick={onToggleSmtpPassword}
+                        aria-label={
+                          showSmtpPassword ? "Hide SMTP password" : "Show SMTP password"
+                        }
+                      >
+                        {showSmtpPassword ? (
+                          <EyeOff size={16} aria-hidden="true" />
+                        ) : (
+                          <Eye size={16} aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
+                    {settings?.smtp?.password_configured ? (
+                      <label
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "8px",
+                          marginTop: "6px",
+                          fontSize: "0.85rem",
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={smtpClearPassword}
+                          onChange={(e) => onSmtpClearPasswordChange?.(e.target.checked)}
+                          disabled={savingSmtp || testingSmtp}
+                        />
+                        Remove saved SMTP password
+                      </label>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="auth-actions-row">
+                  <Button type="submit" variant="primary" disabled={savingSmtp || testingSmtp}>
+                    <Save size={15} aria-hidden="true" />
+                    {savingSmtp ? "Saving SMTP..." : "Save SMTP Settings"}
+                  </Button>
+                </div>
+              </form>
+
+              <div
+                className="exp-receipt-box"
+                style={{ flexDirection: "column", alignItems: "stretch", marginTop: "12px" }}
+              >
+                <div className="field-group" style={{ marginBottom: 0 }}>
+                  <label htmlFor="owner-smtp-test-recipient" className="field-label">
+                    Send Verification Test Email
+                  </label>
+                  <div className="ops-search-row">
+                    <input
+                      id="owner-smtp-test-recipient"
+                      type="email"
+                      className={smtpErrors.testRecipientEmail ? "input input-invalid" : "input"}
+                      placeholder="owner@hotelhgrand.in"
+                      value={smtpTestRecipientEmail}
+                      onChange={(e) => onSmtpTestRecipientChange?.(e.target.value)}
+                      disabled={testingSmtp || savingSmtp}
+                      aria-invalid={Boolean(smtpErrors.testRecipientEmail)}
+                    />
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => onSendSmtpTestEmail?.()}
+                      disabled={testingSmtp || savingSmtp || !emailProviderConfigured}
+                    >
+                      <Mail size={15} aria-hidden="true" />
+                      {testingSmtp ? "Sending Test..." : "Send Test Email"}
+                    </Button>
+                  </div>
+                  {smtpErrors.testRecipientEmail ? (
+                    <span className="field-error" role="alert">
+                      {smtpErrors.testRecipientEmail}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+            </section>
           </div>
         ) : null}
       </div>
@@ -706,10 +1009,37 @@ export function OwnerSettingsPage() {
   const [submittingPassword, setSubmittingPassword] = useState(false);
   const [passwordConfirmModalOpen, setPasswordConfirmModalOpen] = useState(false);
 
+  const [smtpHost, setSmtpHost] = useState("");
+  const [smtpPort, setSmtpPort] = useState("587");
+  const [smtpSecurityMode, setSmtpSecurityMode] = useState<"starttls" | "ssl" | "none">("starttls");
+  const [smtpFromEmail, setSmtpFromEmail] = useState("");
+  const [smtpUsername, setSmtpUsername] = useState("");
+  const [smtpPassword, setSmtpPassword] = useState("");
+  const [showSmtpPassword, setShowSmtpPassword] = useState(false);
+  const [smtpClearPassword, setSmtpClearPassword] = useState(false);
+  const [smtpTestRecipientEmail, setSmtpTestRecipientEmail] = useState(user?.email ?? "");
+  const [smtpErrors, setSmtpErrors] = useState<OwnerSmtpFormErrors>({});
+  const [smtpFeedback, setSmtpFeedback] = useState<{
+    type: "success" | "error" | "warning";
+    message: string;
+  } | null>(null);
+  const [savingSmtp, setSavingSmtp] = useState(false);
+  const [testingSmtp, setTestingSmtp] = useState(false);
+
   useEffect(() => {
     if (settingsState.data) {
       setLocalSettings(settingsState.data);
       setFullNameInput(settingsState.data.user.full_name);
+      if (settingsState.data.smtp) {
+        setSmtpHost(settingsState.data.smtp.host ?? "");
+        setSmtpPort(String(settingsState.data.smtp.port || 587));
+        setSmtpSecurityMode(settingsState.data.smtp.security_mode ?? "starttls");
+        setSmtpFromEmail(settingsState.data.smtp.from_email ?? "");
+        setSmtpUsername(settingsState.data.smtp.username ?? "");
+      }
+      if (settingsState.data.user.email && !smtpTestRecipientEmail) {
+        setSmtpTestRecipientEmail(settingsState.data.user.email);
+      }
     }
   }, [settingsState.data]);
 
@@ -887,6 +1217,72 @@ export function OwnerSettingsPage() {
     }
   }, [currentPasswordInput, newPasswordInput, confirmPasswordInput, clearSession, navigate]);
 
+  const handleSubmitSmtpSettings = useCallback(
+    async (e: FormEvent<HTMLFormElement>) => {
+      e.preventDefault();
+      setSmtpFeedback(null);
+      const check = validateOwnerSmtpForm({
+        host: smtpHost,
+        port: smtpPort,
+        securityMode: smtpSecurityMode,
+        fromEmail: smtpFromEmail,
+        username: smtpUsername,
+        password: smtpPassword,
+        clearPassword: smtpClearPassword,
+      });
+      if (!check.ok) {
+        setSmtpErrors(check.errors);
+        return;
+      }
+
+      setSmtpErrors({});
+      setSavingSmtp(true);
+      try {
+        const res = await saveOwnerSmtpSettings(check.payload);
+        setLocalSettings(res.settings);
+        setSmtpPassword("");
+        setSmtpClearPassword(false);
+        setSmtpFeedback({
+          type: "success",
+          message: res.message || "SMTP settings saved and reloaded cleanly.",
+        });
+      } catch (err) {
+        setSmtpFeedback({
+          type: "error",
+          message: err instanceof Error ? err.message : "Unable to save SMTP settings.",
+        });
+      } finally {
+        setSavingSmtp(false);
+      }
+    },
+    [smtpHost, smtpPort, smtpSecurityMode, smtpFromEmail, smtpUsername, smtpPassword, smtpClearPassword]
+  );
+
+  const handleSendSmtpTestEmail = useCallback(async () => {
+    setSmtpFeedback(null);
+    const check = validateSmtpTestRecipient(smtpTestRecipientEmail);
+    if (!check.ok) {
+      setSmtpErrors((prev) => ({ ...prev, testRecipientEmail: check.error }));
+      return;
+    }
+    setSmtpErrors((prev) => ({ ...prev, testRecipientEmail: undefined }));
+    setTestingSmtp(true);
+    try {
+      const res = await sendOwnerSmtpTestEmail(check.recipientEmail);
+      setSmtpFeedback({
+        type: "success",
+        message: res.message || `Verification test email sent to ${res.result.recipient_email}.`,
+      });
+    } catch (err) {
+      setSmtpFeedback({
+        type: "error",
+        message: err instanceof Error ? err.message : "Failed to send SMTP test email.",
+      });
+    } finally {
+      setTestingSmtp(false);
+    }
+  }, [smtpTestRecipientEmail]);
+
   return (
     <OwnerSettingsView
       user={user}
@@ -915,6 +1311,61 @@ export function OwnerSettingsPage() {
       passwordFeedback={passwordFeedback}
       submittingPassword={submittingPassword}
       passwordConfirmModalOpen={passwordConfirmModalOpen}
+      smtpHost={smtpHost}
+      smtpPort={smtpPort}
+      smtpSecurityMode={smtpSecurityMode}
+      smtpFromEmail={smtpFromEmail}
+      smtpUsername={smtpUsername}
+      smtpPassword={smtpPassword}
+      showSmtpPassword={showSmtpPassword}
+      smtpClearPassword={smtpClearPassword}
+      smtpTestRecipientEmail={smtpTestRecipientEmail}
+      smtpErrors={smtpErrors}
+      smtpFeedback={smtpFeedback}
+      savingSmtp={savingSmtp}
+      testingSmtp={testingSmtp}
+      onSmtpHostChange={(val) => {
+        setSmtpHost(val);
+        setSmtpErrors((prev) => ({ ...prev, host: undefined }));
+        setSmtpFeedback(null);
+      }}
+      onSmtpPortChange={(val) => {
+        setSmtpPort(val);
+        setSmtpErrors((prev) => ({ ...prev, port: undefined }));
+        setSmtpFeedback(null);
+      }}
+      onSmtpSecurityModeChange={(val) => {
+        setSmtpSecurityMode(val);
+        if (val === "ssl" && smtpPort === "587") setSmtpPort("465");
+        if (val === "starttls" && smtpPort === "465") setSmtpPort("587");
+        setSmtpFeedback(null);
+      }}
+      onSmtpFromEmailChange={(val) => {
+        setSmtpFromEmail(val);
+        setSmtpErrors((prev) => ({ ...prev, fromEmail: undefined }));
+        setSmtpFeedback(null);
+      }}
+      onSmtpUsernameChange={(val) => {
+        setSmtpUsername(val);
+        setSmtpFeedback(null);
+      }}
+      onSmtpPasswordChange={(val) => {
+        setSmtpPassword(val);
+        setSmtpFeedback(null);
+      }}
+      onToggleSmtpPassword={() => setShowSmtpPassword((prev) => !prev)}
+      onSmtpClearPasswordChange={(val) => {
+        setSmtpClearPassword(val);
+        if (val) setSmtpPassword("");
+        setSmtpFeedback(null);
+      }}
+      onSmtpTestRecipientChange={(val) => {
+        setSmtpTestRecipientEmail(val);
+        setSmtpErrors((prev) => ({ ...prev, testRecipientEmail: undefined }));
+        setSmtpFeedback(null);
+      }}
+      onSubmitSmtpSettings={handleSubmitSmtpSettings}
+      onSendSmtpTestEmail={handleSendSmtpTestEmail}
       onRetry={() => settingsState.reload()}
       onFullNameChange={(val) => {
         setFullNameInput(val);

@@ -1,3 +1,4 @@
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from urllib.parse import urlparse
 
 from flask import Blueprint, current_app, jsonify, request
@@ -114,6 +115,32 @@ def _validate_google_maps_url(raw_val) -> tuple[str | None, tuple | None]:
     return cleaned, None
 
 
+def _validate_coordinate(
+    raw_val,
+    field_name: str,
+    *,
+    min_value: float,
+    max_value: float,
+) -> tuple[Decimal | None, tuple | None]:
+    if raw_val is None or (isinstance(raw_val, str) and not raw_val.strip()):
+        return None, None
+    if isinstance(raw_val, bool):
+        return None, json_error("validation_error", f"{field_name} must be a valid number.", 400)
+    try:
+        dec = Decimal(str(raw_val).strip())
+    except (InvalidOperation, ValueError):
+        return None, json_error("validation_error", f"{field_name} must be a valid number.", 400)
+    if not dec.is_finite():
+        return None, json_error("validation_error", f"{field_name} must be a finite number.", 400)
+    if dec < Decimal(str(min_value)) or dec > Decimal(str(max_value)):
+        return None, json_error(
+            "validation_error",
+            f"{field_name} must be between {min_value} and {max_value}.",
+            400,
+        )
+    return dec.quantize(Decimal("0.0000001"), rounding=ROUND_HALF_UP), None
+
+
 def _branch_dependency_counts(branch_ids: list[int]) -> dict[int, dict[str, int]]:
     if not branch_ids:
         return {}
@@ -201,6 +228,8 @@ def _serialize_branch_admin(branch: Branch, metrics: dict[str, int] | None = Non
         "whatsapp": branch.whatsapp,
         "email": branch.email,
         "google_maps_url": branch.google_maps_url,
+        "latitude": float(branch.latitude) if branch.latitude is not None else None,
+        "longitude": float(branch.longitude) if branch.longitude is not None else None,
         "is_active": bool(branch.is_active),
         "identity_locked": identity_locked,
         "active_rooms_count": metrics["active_rooms_count"],
@@ -347,6 +376,18 @@ def create_admin_branch():
     if maps_err is not None:
         return maps_err
 
+    latitude, lat_err = _validate_coordinate(
+        payload.get("latitude"), "latitude", min_value=-90, max_value=90
+    )
+    if lat_err is not None:
+        return lat_err
+
+    longitude, lng_err = _validate_coordinate(
+        payload.get("longitude"), "longitude", min_value=-180, max_value=180
+    )
+    if lng_err is not None:
+        return lng_err
+
     is_active = True
     if "is_active" in payload and payload.get("is_active") is not None:
         is_active, active_err = parse_bool(payload.get("is_active"), "is_active")
@@ -369,6 +410,8 @@ def create_admin_branch():
         whatsapp=whatsapp,
         email=email,
         google_maps_url=google_maps_url,
+        latitude=latitude,
+        longitude=longitude,
         is_active=bool(is_active),
     )
 
@@ -520,6 +563,22 @@ def update_admin_branch(branch_id: int):
         if maps_err is not None:
             return maps_err
 
+    next_lat = branch.latitude
+    if "latitude" in payload:
+        next_lat, lat_err = _validate_coordinate(
+            payload.get("latitude"), "latitude", min_value=-90, max_value=90
+        )
+        if lat_err is not None:
+            return lat_err
+
+    next_lng = branch.longitude
+    if "longitude" in payload:
+        next_lng, lng_err = _validate_coordinate(
+            payload.get("longitude"), "longitude", min_value=-180, max_value=180
+        )
+        if lng_err is not None:
+            return lng_err
+
     dup_err = _check_duplicate_branch(
         code=next_code, name=next_name, city=next_city, exclude_id=branch.id
     )
@@ -537,6 +596,8 @@ def update_admin_branch(branch_id: int):
     branch.whatsapp = next_whatsapp
     branch.email = next_email
     branch.google_maps_url = next_maps
+    branch.latitude = next_lat
+    branch.longitude = next_lng
 
     try:
         db.session.commit()

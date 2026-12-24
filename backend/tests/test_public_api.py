@@ -272,6 +272,8 @@ class TestPublicCatalogAndAvailabilityAPI(unittest.TestCase):
             "whatsapp",
             "email",
             "google_maps_url",
+            "latitude",
+            "longitude",
         }
         for b in branches:
             self.assertEqual(set(b.keys()), expected_keys)
@@ -685,7 +687,9 @@ class TestPublicCatalogAndAvailabilityAPI(unittest.TestCase):
         self.assertEqual({r["id"] for r in ac_list}, {self.room_hyd_102.id})
         self.assertEqual(self.client.get("/api/public/rooms?is_ac=bad").status_code, 400)
 
-        t_in = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
+        t_in = (datetime.now(timezone.utc) + timedelta(days=3)).replace(
+            hour=10, minute=0, second=0, microsecond=0
+        )
         # 2-hour window excludes room_hyd_101 due to room override min_booking_hours=3
         short_avail = self.client.get(
             self._pub_avail_url(
@@ -755,7 +759,9 @@ class TestPublicCatalogAndAvailabilityAPI(unittest.TestCase):
         self.assertIsNone(detail_resp.get_json()["room"]["category"]["base_hourly_rate"])
 
         # Phase 2D.8: Legacy public availability must never present unpriced rooms as bookable inventory
-        t_in = datetime(2026, 12, 23, 10, 0, tzinfo=timezone.utc)
+        t_in = (datetime.now(timezone.utc) + timedelta(days=4)).replace(
+            hour=10, minute=0, second=0, microsecond=0
+        )
         for query_params in (
             {
                 "branch_id": self.branch_hyd.id,
@@ -841,7 +847,9 @@ class TestPublicCatalogAndAvailabilityAPI(unittest.TestCase):
             self.assertNotIn("SECRET", detail_resp.get_data(as_text=True))
 
         # Public availability excludes cleaning, maintenance, out_of_service; retains available & occupied
-        t_in = datetime(2026, 12, 24, 10, 0, tzinfo=timezone.utc)
+        t_in = (datetime.now(timezone.utc) + timedelta(days=5)).replace(
+            hour=10, minute=0, second=0, microsecond=0
+        )
         t_out = t_in + timedelta(hours=2)
         avail_resp = self.client.get(
             self._pub_avail_url(
@@ -859,6 +867,135 @@ class TestPublicCatalogAndAvailabilityAPI(unittest.TestCase):
         self.assertNotIn(room_hyd_cleaning.id, avail_ids)
         self.assertNotIn(self.room_hyd_maint.id, avail_ids)
         self.assertNotIn(room_hyd_oos.id, avail_ids)
+
+    def test_public_booking_retrieve_and_gateway_configured_flag(self):
+        t_in = (datetime.now(timezone.utc) + timedelta(days=6)).replace(
+            hour=10, minute=0, second=0, microsecond=0
+        )
+        t_out = t_in + timedelta(hours=2)
+        create_resp = self.client.post(
+            "/api/public/bookings",
+            json={
+                "branch_id": self.branch_hyd.id,
+                "room_id": self.room_hyd_101.id,
+                "booking_type": "hourly",
+                "check_in_at": t_in.isoformat(),
+                "check_out_at": t_out.isoformat(),
+                "guest_count": 2,
+                "full_name": "Lookup Guest",
+                "email": "lookup.guest@example.com",
+                "phone": "+919876543210",
+            },
+        )
+        self.assertEqual(create_resp.status_code, 201)
+        ref = create_resp.get_json()["booking"]["booking_reference"]
+        token = create_resp.get_json()["guest_token"]
+
+        orig_enabled = self.app.config.get("ONLINE_PAYMENTS_ENABLED")
+        orig_key_id = self.app.config.get("RAZORPAY_KEY_ID")
+        orig_key_secret = self.app.config.get("RAZORPAY_KEY_SECRET")
+        self.app.config["ONLINE_PAYMENTS_ENABLED"] = False
+        self.app.config["RAZORPAY_KEY_ID"] = "rzp_test_unit_check"
+        self.app.config["RAZORPAY_KEY_SECRET"] = "secret_unit_check"
+        try:
+            paused_with_keys = self.client.get(
+                f"/api/public/bookings/{ref}/payments/status",
+                headers={"X-Guest-Token": token},
+            )
+            self.assertEqual(paused_with_keys.status_code, 200)
+            self.assertIs(paused_with_keys.get_json()["gateway_configured"], False)
+            self.assertIs(paused_with_keys.get_json()["payments_enabled"], False)
+            self.assertEqual(paused_with_keys.get_json()["payment_status"], "unpaid")
+
+            order_blocked = self.client.post(
+                f"/api/public/bookings/{ref}/payments/order",
+                headers={"X-Guest-Token": token},
+                json={},
+            )
+            self.assertEqual(order_blocked.status_code, 503)
+            self.assertEqual(order_blocked.get_json()["error"], "online_payments_paused")
+
+            self.app.config["ONLINE_PAYMENTS_ENABLED"] = True
+            self.app.config["RAZORPAY_KEY_ID"] = ""
+            self.app.config["RAZORPAY_KEY_SECRET"] = ""
+            paused_no_keys = self.client.get(
+                f"/api/public/bookings/{ref}/payments/status",
+                headers={"X-Guest-Token": token},
+            )
+            self.assertEqual(paused_no_keys.status_code, 200)
+            self.assertIs(paused_no_keys.get_json()["gateway_configured"], False)
+
+            self.app.config["RAZORPAY_KEY_ID"] = "rzp_test_unit_check"
+            self.app.config["RAZORPAY_KEY_SECRET"] = "secret_unit_check"
+            ready_resp = self.client.get(
+                f"/api/public/bookings/{ref}/payments/status",
+                headers={"X-Guest-Token": token},
+            )
+            self.assertEqual(ready_resp.status_code, 200)
+            self.assertIs(ready_resp.get_json()["gateway_configured"], True)
+            self.assertIs(ready_resp.get_json()["payments_enabled"], True)
+        finally:
+            self.app.config["ONLINE_PAYMENTS_ENABLED"] = orig_enabled
+            self.app.config["RAZORPAY_KEY_ID"] = orig_key_id
+            self.app.config["RAZORPAY_KEY_SECRET"] = orig_key_secret
+
+        bad_email = self.client.post(
+            "/api/public/bookings/retrieve",
+            json={
+                "booking_reference": ref,
+                "email": "wrong@example.com",
+                "phone": "+919876543210",
+            },
+        )
+        self.assertEqual(bad_email.status_code, 404)
+
+        bad_phone = self.client.post(
+            "/api/public/bookings/retrieve",
+            json={
+                "booking_reference": ref,
+                "email": "lookup.guest@example.com",
+                "phone": "+919111111111",
+            },
+        )
+        self.assertEqual(bad_phone.status_code, 404)
+
+        ok_resp = self.client.post(
+            "/api/public/bookings/retrieve",
+            json={
+                "booking_reference": ref.lower(),
+                "email": "  LOOKUP.GUEST@example.com ",
+                "phone": "9876543210",
+                "phone_country": "IN",
+            },
+        )
+        self.assertEqual(ok_resp.status_code, 200)
+        body = ok_resp.get_json()
+        self.assertEqual(body["booking"]["booking_reference"], ref)
+        self.assertTrue(body.get("guest_token"))
+
+    def test_public_category_sanitizes_placeholder_dev_description(self):
+        self.cat_hyd_deluxe.description = (
+            "Temporary development room category (pricing not configured)."
+        )
+        db.session.commit()
+
+        cats_resp = self.client.get(f"/api/public/categories?branch_id={self.branch_hyd.id}")
+        self.assertEqual(cats_resp.status_code, 200)
+        for item in cats_resp.get_json()["categories"]:
+            if item["category_id"] == self.cat_hyd_deluxe.id:
+                self.assertIsNone(item["description"])
+
+        detail_resp = self.client.get(f"/api/public/categories/{self.cat_hyd_deluxe.id}")
+        self.assertEqual(detail_resp.status_code, 200)
+        self.assertIsNone(detail_resp.get_json()["category"]["description"])
+        for variant in detail_resp.get_json()["variants"]:
+            self.assertIsNone(variant["description"])
+
+        rooms_resp = self.client.get(f"/api/public/rooms?branch_id={self.branch_hyd.id}")
+        self.assertEqual(rooms_resp.status_code, 200)
+        for rm in rooms_resp.get_json()["rooms"]:
+            if rm["category"]["id"] == self.cat_hyd_deluxe.id:
+                self.assertIsNone(rm["category"]["description"])
 
 
 if __name__ == "__main__":

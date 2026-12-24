@@ -12,6 +12,8 @@ export interface BranchFormValues {
   whatsapp: string;
   email: string;
   google_maps_url: string;
+  latitude: string;
+  longitude: string;
 }
 
 export type BranchFormErrors = Partial<Record<keyof BranchFormValues, string>>;
@@ -28,6 +30,8 @@ export const EMPTY_BRANCH_FORM: BranchFormValues = {
   whatsapp: "",
   email: "",
   google_maps_url: "",
+  latitude: "",
+  longitude: "",
 };
 
 export function branchRecordToFormValues(branch: AdminBranchRecord): BranchFormValues {
@@ -43,6 +47,8 @@ export function branchRecordToFormValues(branch: AdminBranchRecord): BranchFormV
     whatsapp: branch.whatsapp ?? "",
     email: branch.email ?? "",
     google_maps_url: branch.google_maps_url ?? "",
+    latitude: typeof branch.latitude === "number" ? String(branch.latitude) : "",
+    longitude: typeof branch.longitude === "number" ? String(branch.longitude) : "",
   };
 }
 
@@ -118,6 +124,22 @@ export function validateBranchForm(
       errors.google_maps_url = "Google Maps URL must not exceed 500 characters.";
     } else if (!/^https?:\/\/\S+$/i.test(maps)) {
       errors.google_maps_url = "Google Maps URL must start with http:// or https://.";
+    }
+  }
+
+  const latRaw = (values.latitude ?? "").trim();
+  if (latRaw) {
+    const latNum = Number(latRaw);
+    if (!Number.isFinite(latNum) || latNum < -90 || latNum > 90) {
+      errors.latitude = "Latitude must be a valid number between -90 and 90.";
+    }
+  }
+
+  const lngRaw = (values.longitude ?? "").trim();
+  if (lngRaw) {
+    const lngNum = Number(lngRaw);
+    if (!Number.isFinite(lngNum) || lngNum < -180 || lngNum > 180) {
+      errors.longitude = "Longitude must be a valid number between -180 and 180.";
     }
   }
 

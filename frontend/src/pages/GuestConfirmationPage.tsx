@@ -273,15 +273,28 @@ function getConfirmationBannerMeta(
           : `Reservation ${booking.booking_reference} has been checked out. Thank you for staying with HotelHGrand.`,
         reason: null,
       };
-    case "cancelled":
+    case "cancelled": {
+      const initiatorText =
+        booking.cancellation_initiator === "customer"
+          ? "by you"
+          : booking.cancellation_initiator === "system"
+            ? "automatically due to unpaid grace-period expiry"
+            : booking.cancellation_initiator === "manager" || booking.cancellation_initiator === "owner"
+              ? "by hotel staff"
+              : "";
+      const cancelledWhen = booking.cancelled_at_ist ?? booking.cancelled_at;
+      const whenSuffix = cancelledWhen
+        ? ` on ${formatBookingDateTime(cancelledWhen)} IST`
+        : "";
       return {
         bannerClass: "avail-banner avail-banner-error",
         role: "alert" as const,
         icon: <XCircle size={20} aria-hidden="true" />,
         title: "Booking Cancelled",
-        message: `Reservation ${booking.booking_reference} has been cancelled and is no longer active.`,
+        message: `Reservation ${booking.booking_reference} was cancelled${initiatorText ? ` ${initiatorText}` : ""}${whenSuffix} and is no longer active.`,
         reason: booking.cancellation_reason?.trim() || null,
       };
+    }
     case "no_show":
       return {
         bannerClass: "avail-banner avail-banner-warning",
@@ -351,8 +364,16 @@ export function GuestConfirmationPageView({
         <div className="container booking-flow-container">
           <ErrorState
             title="Guest confirmation session unavailable"
-            message={`We could not verify an active guest access session for booking ${bookingReference} in this browser tab. Please return from the browser tab where you reserved or contact the hotel front desk with your booking reference.`}
+            message={`We could not verify an active guest access session for booking ${bookingReference} in this browser tab. Use Retrieve Booking with your reference, email, and mobile number, or contact the hotel front desk.`}
           />
+          <div className="booking-actions-row" style={{ marginTop: "16px", justifyContent: "flex-start" }}>
+            <ButtonLink to="/bookings/lookup" variant="primary">
+              Retrieve Booking Details
+            </ButtonLink>
+            <ButtonLink to="/categories" variant="secondary">
+              Browse Categories
+            </ButtonLink>
+          </div>
         </div>
       </section>
     );

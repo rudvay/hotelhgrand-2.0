@@ -1,4 +1,4 @@
-import { apiGet, apiPatch, apiPost, apiPut, type QueryParams } from "./api.ts";
+import { apiGet, apiGetBlob, apiPatch, apiPost, apiPut, type QueryParams } from "./api.ts";
 import type {
   BookingDetailResponse,
   BookingMutationResponse,
@@ -7,10 +7,12 @@ import type {
   BookingsListResponse,
   BookingStatus,
   BookingType,
+  CancellationInitiator,
   CreateBookingPayload,
   CreateCustomerPayload,
   CreateCustomerResponse,
   CreatePaymentPayload,
+  CustomerPhoneLookupResponse,
   CustomersListResponse,
   CustomerSummary,
   DashboardNotificationRecord,
@@ -44,6 +46,7 @@ export interface BookingsListFilters {
   booking_id?: number | null;
   booking_reference?: string;
   status?: BookingStatus | "";
+  cancellation_initiator?: CancellationInitiator | "";
   booking_type?: BookingType | "";
   booking_source?: BookingSource | "";
   q?: string;
@@ -51,6 +54,8 @@ export interface BookingsListFilters {
   check_in_to?: string;
   check_out_from?: string;
   check_out_to?: string;
+  cancelled_from?: string;
+  cancelled_to?: string;
   page?: number;
   limit?: number;
 }
@@ -77,6 +82,7 @@ function buildBookingsFilterParams(filters?: BookingsListFilters): QueryParams {
     booking_id: filters?.booking_id,
     booking_reference: filters?.booking_reference?.trim() || undefined,
     status: filters?.status || undefined,
+    cancellation_initiator: filters?.cancellation_initiator || undefined,
     booking_type: filters?.booking_type || undefined,
     booking_source: filters?.booking_source || undefined,
     q: filters?.q?.trim() || undefined,
@@ -84,6 +90,8 @@ function buildBookingsFilterParams(filters?: BookingsListFilters): QueryParams {
     check_in_to: filters?.check_in_to?.trim() || undefined,
     check_out_from: filters?.check_out_from?.trim() || undefined,
     check_out_to: filters?.check_out_to?.trim() || undefined,
+    cancelled_from: filters?.cancelled_from?.trim() || undefined,
+    cancelled_to: filters?.cancelled_to?.trim() || undefined,
     page: filters?.page,
     limit: filters?.limit,
   };
@@ -128,6 +136,21 @@ export async function createWalkInCustomer(
     auth: true,
   });
   return data.customer;
+}
+
+export async function lookupCustomerByPhone(
+  phone: string,
+  phoneCountry = "IN",
+  signal?: AbortSignal
+): Promise<CustomerPhoneLookupResponse> {
+  return apiGet<CustomerPhoneLookupResponse>("/customers/lookup-phone", {
+    auth: true,
+    params: {
+      phone: phone.trim(),
+      phone_country: phoneCountry,
+    },
+    signal,
+  });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -360,4 +383,14 @@ export async function markAllNotificationsRead(
       },
     }
   );
+}
+
+/** Download Owner-only consolidated Excel (.xlsx) report of Customers & Bookings. */
+export async function downloadCustomersExcelExport(branchId?: number | null): Promise<Blob> {
+  return apiGetBlob("/customers/export", {
+    auth: true,
+    params: {
+      branch_id: branchId ?? undefined,
+    },
+  });
 }

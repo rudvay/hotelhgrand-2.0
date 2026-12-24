@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Building2, Search, X } from "lucide-react";
+import { BranchLocationsMap } from "../components/branches/BranchLocationsMap";
 import { BranchCard } from "../components/common/BranchCard";
 import { Button } from "../components/common/Button";
 import { EmptyState, ErrorState, LoadingState } from "../components/common/StateFeedback";
@@ -81,6 +82,8 @@ export function BranchesPage() {
 
         {!loading && !error && branches && branches.length > 0 ? (
           <>
+            <BranchLocationsMap branches={branches} />
+
             <div className="branch-toolbar" role="search" aria-label="Filter HotelHGrand branches">
               <div className="field-group branch-search-field">
                 <label className="field-label" htmlFor="branch-search-input">

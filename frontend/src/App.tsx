@@ -3,9 +3,11 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-route
 import { ProtectedRoute } from "./components/auth/ProtectedRoute";
 import { Layout } from "./components/layout/Layout";
 import { AuthProvider } from "./context/AuthContext";
+import { MediaProvider } from "./context/MediaContext";
 import { ThemeProvider } from "./context/ThemeContext";
 import { BranchesPage } from "./pages/BranchesPage";
 import { BranchFinancePage } from "./pages/BranchFinancePage";
+import { BookingLookupPage } from "./pages/BookingLookupPage";
 import { BranchManagementPage } from "./pages/BranchManagementPage";
 import { CategoriesPage } from "./pages/CategoriesPage";
 import { CategoryDetailsPage } from "./pages/CategoryDetailsPage";
@@ -15,6 +17,7 @@ import { GuestConfirmationPage } from "./pages/GuestConfirmationPage";
 import { GuestPaymentPage } from "./pages/GuestPaymentPage";
 import { HomePage } from "./pages/HomePage";
 import { ManagerLoginPage, OwnerLoginPage } from "./pages/LoginPage";
+import { MediaManagementPage } from "./pages/MediaManagementPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { OperationsPage } from "./pages/OperationsPage";
 import { OwnerSettingsPage } from "./pages/OwnerSettingsPage";
@@ -48,10 +51,11 @@ export function App() {
   return (
     <ThemeProvider>
       <AuthProvider>
-        <BrowserRouter>
-          <ScrollManager />
-          <Layout>
-            <Routes>
+        <MediaProvider>
+          <BrowserRouter>
+            <ScrollManager />
+            <Layout>
+              <Routes>
               <Route path="/" element={<HomePage />} />
               <Route path="/branches" element={<BranchesPage />} />
               <Route path="/categories" element={<CategoriesPage />} />
@@ -60,6 +64,7 @@ export function App() {
               <Route path="/rooms" element={<CategoriesPage />} />
               <Route path="/rooms/:roomId" element={<Navigate to="/categories" replace />} />
               <Route path="/rooms/:roomId/book" element={<Navigate to="/categories" replace />} />
+              <Route path="/bookings/lookup" element={<BookingLookupPage />} />
               <Route path="/bookings/:bookingReference/payment" element={<GuestPaymentPage />} />
               <Route
                 path="/bookings/:bookingReference/confirmation"
@@ -100,6 +105,14 @@ export function App() {
                 }
               />
               <Route
+                path="/manage/media"
+                element={
+                  <ProtectedRoute allowedRoles={STAFF_ROLES}>
+                    <MediaManagementPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
                 path="/manage/staff"
                 element={
                   <ProtectedRoute allowedRoles={OWNER_ROLES}>
@@ -133,8 +146,9 @@ export function App() {
               />
               <Route path="*" element={<NotFoundPage />} />
             </Routes>
-          </Layout>
-        </BrowserRouter>
+            </Layout>
+          </BrowserRouter>
+        </MediaProvider>
       </AuthProvider>
     </ThemeProvider>
   );

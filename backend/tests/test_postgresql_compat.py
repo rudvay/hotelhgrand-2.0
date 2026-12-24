@@ -1,8 +1,8 @@
 import io
 import logging
 import os
+import ssl
 import sys
-import types
 import unittest
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -130,6 +130,23 @@ class PostgreSQLCompatibilityTestCase(unittest.TestCase):
             )
         )
 
+        pg8000_phone_orig = Exception(
+            {"S": "ERROR", "C": "23505", "n": "uq_users_phone_e164", "M": "duplicate key value"}
+        )
+        self.assertTrue(
+            _is_user_uniqueness_integrity_error(
+                IntegrityError("INSERT INTO users ...", {}, pg8000_phone_orig)
+            )
+        )
+        pg8000_other_orig = Exception(
+            {"S": "ERROR", "C": "23505", "n": "ix_bookings_booking_reference", "M": "duplicate key value"}
+        )
+        self.assertFalse(
+            _is_user_uniqueness_integrity_error(
+                IntegrityError("INSERT INTO bookings ...", {}, pg8000_other_orig)
+            )
+        )
+
         mysql_orig = Exception(
             "(1062, \"Duplicate entry '+919876543210' for key 'users.uq_users_phone_e164'\")"
         )
@@ -234,61 +251,6 @@ class PostgreSQLCompatibilityTestCase(unittest.TestCase):
         self.assertEqual(second["rules_skipped"], 13)
 
 
-def _build_fake_psycopg_modules() -> dict[str, types.ModuleType]:
-    """Build a minimal in-memory psycopg package stub so create_engine can initialize without connecting."""
-    root = types.ModuleType("psycopg")
-    root.__path__ = []
-    root.__version__ = "3.2.6"
-    root.paramstyle = "pyformat"
-    root.Error = Exception
-    root.InterfaceError = Exception
-    root.DatabaseError = Exception
-    root.OperationalError = Exception
-    root.IntegrityError = Exception
-    root.InternalError = Exception
-    root.ProgrammingError = Exception
-    root.DataError = Exception
-    root.NotSupportedError = Exception
-    root.Warning = Warning
-    root.adapters = SimpleNamespace(
-        register_loader=lambda *a, **kw: None,
-        register_dumper=lambda *a, **kw: None,
-    )
-
-    adapt_mod = types.ModuleType("psycopg.adapt")
-
-    class _AdaptersMap:
-        def __init__(self, base=None):
-            self.base = base
-
-        def register_loader(self, *args, **kwargs):
-            pass
-
-        def register_dumper(self, *args, **kwargs):
-            pass
-
-    adapt_mod.AdaptersMap = _AdaptersMap
-
-    types_mod = types.ModuleType("psycopg.types")
-    types_mod.__path__ = []
-    json_mod = types.ModuleType("psycopg.types.json")
-    json_mod.Json = object
-    json_mod.Jsonb = object
-    json_mod.set_json_loads = lambda *a, **kw: None
-    json_mod.set_json_dumps = lambda *a, **kw: None
-
-    types_mod.json = json_mod
-    root.adapt = adapt_mod
-    root.types = types_mod
-
-    return {
-        "psycopg": root,
-        "psycopg.adapt": adapt_mod,
-        "psycopg.types": types_mod,
-        "psycopg.types.json": json_mod,
-    }
-
-
 class DualDatabaseConfigurationTestCase(unittest.TestCase):
     def test_mysql_fallback_remains_default_when_database_url_unset(self):
         env_patch = {
@@ -321,24 +283,30 @@ class DualDatabaseConfigurationTestCase(unittest.TestCase):
             legacy_url = _normalize_database_url(
                 "postgres://user:secret@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres"
             )
-            self.assertEqual(legacy_url.drivername, "postgresql+psycopg")
+            self.assertEqual(legacy_url.drivername, "postgresql+pg8000")
             secured = _apply_postgresql_ssl(legacy_url)
             self.assertEqual(secured.query.get("sslmode"), "require")
 
             bare_pg = _normalize_database_url(
                 "postgresql://user:secret@db.example.supabase.co:5432/postgres?sslmode=verify-full"
             )
-            self.assertEqual(bare_pg.drivername, "postgresql+psycopg")
+            self.assertEqual(bare_pg.drivername, "postgresql+pg8000")
             preserved = _apply_postgresql_ssl(bare_pg)
             self.assertEqual(preserved.query.get("sslmode"), "verify-full")
 
-            local_pg = _normalize_database_url("postgresql+psycopg://user:secret@127.0.0.1:5432/testdb")
+            psycopg_pg = _normalize_database_url(
+                "postgresql+psycopg://user:secret@aws-1-ap-southeast-1.pooler.supabase.com:5432/postgres?sslmode=require"
+            )
+            self.assertEqual(psycopg_pg.drivername, "postgresql+pg8000")
+            self.assertEqual(_apply_postgresql_ssl(psycopg_pg).query.get("sslmode"), "require")
+
+            local_pg = _normalize_database_url("postgresql+pg8000://user:secret@127.0.0.1:5432/testdb")
             local_resolved = _apply_postgresql_ssl(local_pg)
             self.assertIsNone(local_resolved.query.get("sslmode"))
 
             for weak_mode in ("disable", "allow", "prefer"):
                 weak_url = _normalize_database_url(
-                    f"postgresql+psycopg://user:secret@remote.db.example:5432/postgres?sslmode={weak_mode}"
+                    f"postgresql+pg8000://user:secret@remote.db.example:5432/postgres?sslmode={weak_mode}"
                 )
                 with self.assertRaises(RuntimeError):
                     _apply_postgresql_ssl(weak_url)
@@ -349,8 +317,8 @@ class DualDatabaseConfigurationTestCase(unittest.TestCase):
             f"oracle+oracledb://admin:{secret_pw}@db.example:1521/prod",
             f"postgresql+psycopg2://admin:{secret_pw}@db.example:5432/prod",
             f"sqlite:///C:/temp/not_allowed_in_env.db",
-            f"postgresql+psycopg://admin:{secret_pw}@[invalid-host/db",
-            f"postgresql+psycopg://admin:{secret_pw}@db.example:badport/prod",
+            f"postgresql+pg8000://admin:{secret_pw}@[invalid-host/db",
+            f"postgresql+pg8000://admin:{secret_pw}@db.example:badport/prod",
             "not-a-valid-url",
         ):
             with self.assertRaises(RuntimeError) as ctx:
@@ -359,20 +327,27 @@ class DualDatabaseConfigurationTestCase(unittest.TestCase):
             self.assertIsNone(ctx.exception.__cause__)
 
     def test_supavisor_session_vs_transaction_pooler_and_nullpool_options(self):
-        tx_url = _normalize_database_url(
-            "postgresql+psycopg://u:p@aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres"
+        tx_url = _apply_postgresql_ssl(
+            _normalize_database_url(
+                "postgresql+pg8000://u:p@aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres"
+            )
         )
-        session_url = _normalize_database_url(
-            "postgresql+psycopg://u:p@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres"
+        session_url = _apply_postgresql_ssl(
+            _normalize_database_url(
+                "postgresql+pg8000://u:p@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres"
+            )
         )
 
         with mock.patch.dict(os.environ, {"DB_POOLER_MODE": "auto", "DB_POOL_USE_NULLPOOL": "false"}, clear=False):
             tx_opts = _build_database_engine_options(tx_url)
-            self.assertIn("prepare_threshold", tx_opts["connect_args"])
-            self.assertIsNone(tx_opts["connect_args"]["prepare_threshold"])
+            self.assertEqual(tx_opts["connect_args"]["timeout"], 10)
+            self.assertNotIn("connect_timeout", tx_opts["connect_args"])
+            self.assertNotIn("prepare_threshold", tx_opts["connect_args"])
+            self.assertIsInstance(tx_opts["connect_args"]["ssl_context"], ssl.SSLContext)
 
             session_opts = _build_database_engine_options(session_url)
-            self.assertNotIn("prepare_threshold", session_opts["connect_args"])
+            self.assertEqual(session_opts["connect_args"]["timeout"], 10)
+            self.assertIsInstance(session_opts["connect_args"]["ssl_context"], ssl.SSLContext)
 
         with mock.patch.dict(
             os.environ,
@@ -386,26 +361,26 @@ class DualDatabaseConfigurationTestCase(unittest.TestCase):
             forced_opts = _build_database_engine_options(session_url)
             self.assertIs(forced_opts["poolclass"], NullPool)
             self.assertNotIn("pool_size", forced_opts)
-            self.assertIsNone(forced_opts["connect_args"]["prepare_threshold"])
+            self.assertIsInstance(forced_opts["connect_args"]["ssl_context"], ssl.SSLContext)
 
-    def test_create_app_with_postgres_url_stub_and_alembic_url_roundtrip_hide_secrets(self):
-        fake_mods = _build_fake_psycopg_modules()
+    def test_create_app_with_postgres_url_and_alembic_url_roundtrip_hide_secrets(self):
         secret_pw = "My$ecret%PgPass@2026"
         pg_env_url = (
-            "postgres://postgres.proj:My%24ecret%25PgPass%402026"
-            "@aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres"
+            "postgresql+psycopg://postgres.proj:My%24ecret%25PgPass%402026"
+            "@nonexistent-pg-host.invalid:6543/postgres?sslmode=require"
         )
         log_stream = io.StringIO()
         handler = logging.StreamHandler(log_stream)
         root_logger = logging.getLogger()
         root_logger.addHandler(handler)
         try:
-            with mock.patch.dict(sys.modules, fake_mods), mock.patch.dict(
+            with mock.patch.dict(
                 os.environ,
                 {
                     "DATABASE_URL": pg_env_url,
                     "SECRET_KEY": "z" * 48,
                     "DB_POOLER_MODE": "auto",
+                    "DB_CONNECT_TIMEOUT": "2",
                 },
                 clear=False,
             ):
@@ -414,27 +389,24 @@ class DualDatabaseConfigurationTestCase(unittest.TestCase):
                 with app.app_context():
                     engine = app.extensions["sqlalchemy"].engine
                     self.assertEqual(engine.dialect.name, "postgresql")
-                    self.assertEqual(engine.dialect.driver, "psycopg")
-                    self.assertEqual(engine.url.query.get("sslmode"), "require")
-                    self.assertIsNone(
-                        app.config["SQLALCHEMY_ENGINE_OPTIONS"]["connect_args"].get(
-                            "prepare_threshold"
-                        )
-                    )
+                    self.assertEqual(engine.dialect.driver, "pg8000")
+                    self.assertNotIn("sslmode", engine.url.query)
+                    connect_args = app.config["SQLALCHEMY_ENGINE_OPTIONS"]["connect_args"]
+                    self.assertEqual(connect_args.get("timeout"), 2)
+                    self.assertIsInstance(connect_args.get("ssl_context"), ssl.SSLContext)
 
                     rendered = engine.url.render_as_string(hide_password=False)
                     alembic_cfg = AlembicConfig()
                     alembic_cfg.set_main_option("sqlalchemy.url", rendered.replace("%", "%%"))
                     roundtrip = alembic_cfg.get_main_option("sqlalchemy.url")
                     self.assertEqual(roundtrip, rendered)
-                    self.assertIn("sslmode=require", roundtrip)
 
                     # Verify /api/db-health error output never leaks URI or password on failure
                     client = app.test_client()
                     resp = client.get("/api/db-health")
                     self.assertEqual(resp.status_code, 503)
                     self.assertNotIn(secret_pw, resp.get_data(as_text=True))
-                    self.assertNotIn("supabase.com", resp.get_data(as_text=True))
+                    self.assertNotIn("nonexistent-pg-host.invalid", resp.get_data(as_text=True))
         finally:
             root_logger.removeHandler(handler)
 

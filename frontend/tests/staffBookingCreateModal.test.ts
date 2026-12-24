@@ -1338,3 +1338,116 @@ test("StaffBookingCreateModal disables submission and displays Price not configu
   )[0];
   assert.equal(submitBtn?.props.disabled, true);
 });
+
+test("Stage 4: StaffBookingCreateModalView renders offline payment controls, balance calculation, and printable receipt", () => {
+  let payForm = createInitialStaffBookingCreateFormState(
+    HYD_MANAGER_SCOPE,
+    SAMPLE_BRANCHES,
+    Date.parse("2026-12-05T03:15:00Z")
+  );
+  payForm = applyStaffBookingCreateFieldChange(payForm, "checkInLocal", "2026-12-05T10:00").nextForm;
+  payForm = applyStaffBookingCreateFieldChange(payForm, "checkOutLocal", "2026-12-05T13:00").nextForm;
+  payForm = applyStaffBookingCreateFieldChange(payForm, "selectedRoomId", 105).nextForm;
+  payForm = applyStaffBookingCreateFieldChange(payForm, "confirmImmediately", true).nextForm;
+  payForm = applyStaffBookingCreateFieldChange(payForm, "offlinePaymentMethod", "upi").nextForm;
+  payForm = applyStaffBookingCreateFieldChange(payForm, "offlineAmountPaid", "1000").nextForm;
+
+  const payEval = evaluateStaffBookingCreateForm({
+    scope: HYD_MANAGER_SCOPE,
+    form: payForm,
+    selectedCustomer: SAMPLE_CUSTOMER,
+    customerSearchQuery: "Ananya",
+    walkInForm: createInitialWalkInFormState(),
+    availabilityResult: SAMPLE_AVAIL_RESPONSE,
+    availabilityChecking: false,
+    availabilityError: null,
+  });
+
+  const sharedProps = {
+    isOpen: true,
+    scope: HYD_MANAGER_SCOPE,
+    user: HYD_MANAGER_USER,
+    branches: SAMPLE_BRANCHES,
+    branchesLoading: false,
+    branchesError: null,
+    form: payForm,
+    evaluation: payEval,
+    selectedCustomer: SAMPLE_CUSTOMER,
+    submitting: false,
+    submitError: null,
+    customerSearchQuery: "Ananya",
+    customerSearching: false,
+    customerResults: [],
+    customerPaginationTotal: null,
+    customerSearchError: null,
+    customerSearchApiError: null,
+    walkInOpen: false,
+    walkInForm: createInitialWalkInFormState(),
+    walkInShowValidation: false,
+    walkInSubmitting: false,
+    walkInError: null,
+    availableCategories: SAMPLE_CATEGORIES,
+    categoriesLoading: false,
+    categoriesError: null,
+    availabilityChecking: false,
+    availabilityError: null,
+    availabilityResult: SAMPLE_AVAIL_RESPONSE,
+    showValidationErrors: false,
+    onClose: () => {},
+    onSubmit: () => {},
+    onFieldChange: () => {},
+    onCustomerSearchQueryChange: () => {},
+    onSearchCustomersTrigger: () => {},
+    onSelectCustomer: () => {},
+    onClearCustomer: () => {},
+    onToggleWalkIn: () => {},
+    onWalkInFieldChange: () => {},
+    onSubmitWalkIn: () => {},
+    onRefreshAvailability: () => {},
+    onFormSubmit: () => {},
+  };
+
+  const formHtml = renderToStaticMarkup(StaffBookingCreateModalView(sharedProps));
+  assert.match(formHtml, /Remaining balance:/);
+  assert.match(formHtml, /₹1,400\.00/);
+  assert.match(formHtml, /Confirm Stay Immediately/);
+
+  const receiptBooking: StaffBooking = {
+    id: 901,
+    booking_reference: "HGR-WALKIN901",
+    user_id: 42,
+    branch_id: 1,
+    room_id: 105,
+    booking_source: "walk_in",
+    booking_type: "hourly",
+    status: "confirmed",
+    check_in_at: "2026-12-05T04:30:00Z",
+    check_out_at: "2026-12-05T07:30:00Z",
+    actual_check_in_at: null,
+    actual_check_out_at: null,
+    guest_count: 2,
+    base_amount: "2400.00",
+    tax_amount: "0.00",
+    total_amount: "2400.00",
+    total_paid: "1000.00",
+    balance_due: "1400.00",
+    payment_status: "partial",
+    notes: "Offline advance via UPI",
+    cancellation_reason: null,
+    created_at: "2026-12-05T04:00:00Z",
+    updated_at: "2026-12-05T04:00:00Z",
+    customer: { id: 42, full_name: "Ananya Sharma", email: "ananya@example.com", phone: "+919876500001" },
+    branch: { id: 1, name: "Hastinapuram", code: "HGR-HYD-01", city: "Hyderabad" },
+    room: { id: 105, room_number: "105", floor: 1, is_ac: true, status: "reserved", category_id: 10, category_name: "Deluxe Suite" },
+  };
+
+  const receiptHtml = renderToStaticMarkup(
+    StaffBookingCreateModalView({
+      ...sharedProps,
+      createdBookingReceipt: receiptBooking,
+    })
+  );
+  assert.match(receiptHtml, /HGR-WALKIN901/);
+  assert.match(receiptHtml, /Room 105/);
+  assert.match(receiptHtml, /Print Receipt/);
+});

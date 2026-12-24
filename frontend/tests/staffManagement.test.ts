@@ -289,7 +289,7 @@ test("Owner-only navigation and /manage/staff route protection enforce role boun
   );
   assert.deepEqual(
     getNavItemsForRole(true, false).map((item) => item.to),
-    ["/", "/branches", "/categories", "/manage/operations", "/manage/rooms"]
+    ["/", "/branches", "/categories", "/manage/operations", "/manage/rooms", "/manage/media"]
   );
   assert.deepEqual(
     getNavItemsForRole(true, true).map((item) => item.to),
@@ -299,6 +299,7 @@ test("Owner-only navigation and /manage/staff route protection enforce role boun
       "/categories",
       "/manage/operations",
       "/manage/rooms",
+      "/manage/media",
       "/manage/branches",
       "/manage/staff",
       "/manage/expenses",
@@ -772,4 +773,31 @@ test("filterBranchManagers, summarizeStaffManagers, and staffApi send authorized
     globalThis.fetch = originalFetch;
     delete (globalThis as unknown as { window?: unknown }).window;
   }
+});
+
+test("StaffManagerTable and StaffManagerDetailModalView expose Reset Password action", async () => {
+  const { StaffManagerDetailModalView } = await import("../src/components/staff/StaffManagerDetailModal.tsx");
+  const tableHtml = renderToStaticMarkup(
+    React.createElement(StaffManagerTable, {
+      managers: SAMPLE_MANAGERS,
+      branches: FOUR_BRANCHES,
+      onViewDetails: () => undefined,
+      onEdit: () => undefined,
+      onRequestStatusToggle: () => undefined,
+    })
+  );
+  assert.match(tableHtml, /Reset Password/);
+
+  const detailHtml = renderToStaticMarkup(
+    React.createElement(StaffManagerDetailModalView, {
+      isOpen: true,
+      manager: SAMPLE_MANAGERS[0],
+      branches: FOUR_BRANCHES,
+      onClose: () => undefined,
+      onEdit: () => undefined,
+      onRequestStatusToggle: () => undefined,
+    })
+  );
+  assert.match(detailHtml, /Owner Password Reset/);
+  assert.match(detailHtml, /Reset Password/);
 });

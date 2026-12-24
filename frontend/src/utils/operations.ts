@@ -345,6 +345,53 @@ export function summarizeRoomOperationalStatuses(
 }
 
 /**
+ * Count active physically available rooms that currently hold at least one
+ * upcoming confirmed booking slot (never marked "occupied" prior to check-in).
+ */
+export function countReservedAvailableRooms(rooms: readonly StaffRoom[]): number {
+  let count = 0;
+  for (const room of rooms) {
+    if (room.is_active && room.status === "available" && Boolean(room.is_reserved)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function getBookingOverallPaymentStatusLabel(
+  paymentStatus: string | null | undefined
+): string {
+  switch (paymentStatus) {
+    case "paid":
+      return "Paid";
+    case "partially_paid":
+      return "Partially Paid";
+    case "refunded":
+      return "Refunded";
+    case "unpaid":
+      return "Unpaid";
+    default:
+      return "Unpaid";
+  }
+}
+
+export function getBookingOverallPaymentStatusBadgeClass(
+  paymentStatus: string | null | undefined
+): string {
+  switch (paymentStatus) {
+    case "paid":
+      return "badge-success";
+    case "partially_paid":
+      return "badge-warning";
+    case "refunded":
+      return "badge-neutral";
+    case "unpaid":
+    default:
+      return "badge-gold";
+  }
+}
+
+/**
  * Calculate live operational occupancy percentage (occupied / activeRooms * 100),
  * rounded to 1 decimal place and safe when activeRooms is zero.
  */
@@ -434,6 +481,88 @@ export function getBookingTypeLabel(
       return "Full-Day";
     default:
       return "Unknown";
+  }
+}
+
+export function resolveEffectiveCancellationInitiator(booking: {
+  status?: string | null;
+  booking_source?: string | null;
+  cancellation_initiator?: string | null;
+  cancellation_reason?: string | null;
+  cancelled_by_user?: { role?: string | null } | null;
+  cancellation_audit?: { initiated_by?: string | null } | null;
+}): "customer" | "manager" | "owner" | "system" | null {
+  const explicit =
+    booking.cancellation_audit?.initiated_by ?? booking.cancellation_initiator;
+  if (
+    explicit === "customer" ||
+    explicit === "manager" ||
+    explicit === "owner" ||
+    explicit === "system"
+  ) {
+    return explicit;
+  }
+  if (booking.cancellation_reason?.toLowerCase().startsWith("automatically cancelled")) {
+    return "system";
+  }
+  if (booking.cancelled_by_user?.role === "owner") {
+    return "owner";
+  }
+  if (booking.cancelled_by_user?.role === "branch_manager") {
+    return "manager";
+  }
+  if (booking.cancelled_by_user?.role === "customer") {
+    return "customer";
+  }
+  if (booking.status === "cancelled") {
+    return booking.booking_source === "online" ? "customer" : "system";
+  }
+  return null;
+}
+
+export function getCancellationInitiatorLabel(
+  initiator: string | null | undefined,
+  actorUser?: { full_name?: string | null; role?: string | null } | null
+): string {
+  if (actorUser?.full_name?.trim()) {
+    const roleLabel =
+      initiator === "owner" || actorUser.role === "owner"
+        ? "Owner"
+        : initiator === "manager" || actorUser.role === "branch_manager"
+          ? "Manager"
+          : "Customer";
+    return `${roleLabel} (${actorUser.full_name.trim()})`;
+  }
+  switch (initiator) {
+    case "owner":
+      return "Owner";
+    case "manager":
+      return "Branch Manager";
+    case "customer":
+      return "Customer";
+    case "system":
+      return "Automated System";
+    default:
+      return "Recorded";
+  }
+}
+
+export function getCancellationSourceLabel(source: string | null | undefined): string {
+  switch ((source ?? "").trim().toLowerCase()) {
+    case "guest_self_service":
+      return "Guest Self-Service";
+    case "customer_portal":
+      return "Customer Portal";
+    case "manager_dashboard":
+      return "Manager Dashboard";
+    case "owner_dashboard":
+      return "Owner Dashboard";
+    case "auto_unpaid_grace":
+      return "30-Min Unpaid Auto-Cancel";
+    case "system":
+      return "Automated System";
+    default:
+      return source ? source.replace(/_/g, " ") : "Direct";
   }
 }
 
@@ -2761,7 +2890,9 @@ export function buildCreateStaffBookingPayload(input: {
   scope: OperationsRoleScope | null | undefined;
   userId: unknown;
   branchId: unknown;
-  roomId: unknown;
+  roomId?: unknown;
+  categoryId?: unknown;
+  isAc?: boolean | null;
   bookingType: unknown;
   bookingSource: unknown;
   checkInLocal: string;
@@ -2770,6 +2901,13 @@ export function buildCreateStaffBookingPayload(input: {
   specialRequests?: unknown;
   minBookingHours?: number;
   maxOccupancy?: number;
+  confirm?: boolean;
+  initialPayment?: {
+    paymentMethod: PaymentMethod | "";
+    amountPaid: number;
+    transactionReference?: string;
+    notes?: string;
+  } | null;
 }): CreateStaffBookingBuildResult {
   const branchScope = resolveBranchScopeForBookingInput(input.scope, input.branchId, {
     requireBranchId: true,
@@ -2793,7 +2931,8 @@ export function buildCreateStaffBookingPayload(input: {
   }
 
   const parsedRoomId = parsePositiveIntegerId(input.roomId);
-  if (parsedRoomId === null) {
+  const parsedCategoryId = parsePositiveIntegerId(input.categoryId);
+  if (parsedRoomId === null && parsedCategoryId === null) {
     return {
       valid: false,
       error: "Select an available room for the requested stay window.",
@@ -2845,13 +2984,39 @@ export function buildCreateStaffBookingPayload(input: {
   const payload: CreateBookingPayload = {
     user_id: parsedUserId,
     branch_id: branchScope.branchId,
-    room_id: parsedRoomId,
+    ...(parsedRoomId !== null ? { room_id: parsedRoomId } : {}),
+    ...(parsedRoomId === null && parsedCategoryId !== null
+      ? {
+          category_id: parsedCategoryId,
+          ...(typeof input.isAc === "boolean" ? { is_ac: input.isAc } : {}),
+        }
+      : {}),
     booking_type: input.bookingType,
     booking_source: input.bookingSource,
     check_in_at: slotValidation.checkInIso,
     check_out_at: slotValidation.checkOutIso,
     guest_count: slotValidation.guestCount,
+    ...(input.confirm ? { confirm: true } : {}),
   };
+
+  if (
+    input.confirm &&
+    input.initialPayment &&
+    input.initialPayment.amountPaid > 0 &&
+    input.initialPayment.paymentMethod &&
+    isSupportedPaymentMethod(input.initialPayment.paymentMethod)
+  ) {
+    payload.initial_payment = {
+      payment_method: input.initialPayment.paymentMethod,
+      amount_paid: Math.round(input.initialPayment.amountPaid * 100) / 100,
+      ...(input.initialPayment.transactionReference?.trim()
+        ? { transaction_reference: input.initialPayment.transactionReference.trim() }
+        : {}),
+      ...(input.initialPayment.notes?.trim()
+        ? { notes: input.initialPayment.notes.trim() }
+        : {}),
+    };
+  }
 
   if (specialRequestsValidation.value !== null) {
     payload.special_requests = specialRequestsValidation.value;

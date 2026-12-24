@@ -2,7 +2,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from flask import Blueprint, current_app, jsonify, request
-from sqlalchemy import String, cast, func, or_
+from sqlalchemy import String, and_, cast, func, or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import selectinload
 
@@ -59,8 +59,63 @@ def _to_optional_money_float(value) -> float | None:
     return float(Decimal(str(value)).quantize(Decimal("0.01")))
 
 
-def serialize_room(room: Room) -> dict:
+def _build_empty_reservation_snapshot() -> dict:
+    return {
+        "is_reserved": False,
+        "reserved_bookings_count": 0,
+        "next_confirmed_booking": None,
+        "active_checked_in_booking": None,
+    }
+
+
+def _load_room_reservation_snapshots(room_ids: list[int]) -> dict[int, dict]:
+    """Compute central active/upcoming reservation snapshots for physical rooms."""
+    if not room_ids:
+        return {}
+
+    now_utc = utcnow()
+    rows = (
+        db.session.execute(
+            db.select(Booking)
+            .where(
+                Booking.room_id.in_(room_ids),
+                or_(
+                    Booking.status == "checked_in",
+                    and_(Booking.status == "confirmed", Booking.check_out_at > now_utc),
+                ),
+            )
+            .order_by(Booking.check_in_at.asc(), Booking.id.asc())
+        )
+        .scalars()
+        .all()
+    )
+
+    snapshots: dict[int, dict] = {rid: _build_empty_reservation_snapshot() for rid in room_ids}
+    for booking in rows:
+        snap = snapshots.get(booking.room_id)
+        if snap is None:
+            continue
+        summary = {
+            "id": booking.id,
+            "booking_reference": booking.booking_reference,
+            "status": booking.status,
+            "check_in_at": format_utc_iso(booking.check_in_at),
+            "check_out_at": format_utc_iso(booking.check_out_at),
+        }
+        if booking.status == "checked_in":
+            if snap["active_checked_in_booking"] is None:
+                snap["active_checked_in_booking"] = summary
+        elif booking.status == "confirmed":
+            snap["reserved_bookings_count"] += 1
+            snap["is_reserved"] = True
+            if snap["next_confirmed_booking"] is None:
+                snap["next_confirmed_booking"] = summary
+    return snapshots
+
+
+def serialize_room(room: Room, *, reservation_snapshot: dict | None = None) -> dict:
     """Serialize a Room model into a JSON-safe dictionary."""
+    snapshot = reservation_snapshot or _build_empty_reservation_snapshot()
     data = {
         "id": room.id,
         "branch_id": room.branch_id,
@@ -70,6 +125,10 @@ def serialize_room(room: Room) -> dict:
         "status": room.status,
         "is_active": room.is_active,
         "is_ac": bool(room.is_ac),
+        "is_reserved": bool(snapshot["is_reserved"]),
+        "reserved_bookings_count": int(snapshot["reserved_bookings_count"]),
+        "next_confirmed_booking": snapshot["next_confirmed_booking"],
+        "active_checked_in_booking": snapshot["active_checked_in_booking"],
         "amenities": list(room.amenities) if room.amenities else [],
         "hourly_rate": _to_optional_money_float(room.hourly_rate),
         "full_day_rate": _to_optional_money_float(room.full_day_rate),
@@ -619,7 +678,10 @@ def list_rooms():
         )
 
     rooms = db.session.execute(stmt).scalars().all()
-    return jsonify({"rooms": [serialize_room(r) for r in rooms]}), 200
+    snapshots = _load_room_reservation_snapshots([r.id for r in rooms])
+    return jsonify(
+        {"rooms": [serialize_room(r, reservation_snapshot=snapshots.get(r.id)) for r in rooms]}
+    ), 200
 
 
 @rooms_bp.route("/<int:room_id>/bookings", methods=["GET"])
@@ -699,7 +761,8 @@ def get_room(room_id: int):
     if not authorize_branch_access(room.branch_id, user):
         return json_error("forbidden", "You do not have access to this branch.", 403)
 
-    return jsonify({"room": serialize_room(room)}), 200
+    snapshots = _load_room_reservation_snapshots([room.id])
+    return jsonify({"room": serialize_room(room, reservation_snapshot=snapshots.get(room.id))}), 200
 
 
 @rooms_bp.route("", methods=["POST"])
@@ -990,11 +1053,12 @@ def update_room(room_id: int):
     except SQLAlchemyError:
         return _database_error_response("update_room")
 
+    snapshots = _load_room_reservation_snapshots([room.id])
     return (
         jsonify(
             {
                 "message": "Room updated successfully.",
-                "room": serialize_room(room),
+                "room": serialize_room(room, reservation_snapshot=snapshots.get(room.id)),
             }
         ),
         200,
@@ -1072,11 +1136,12 @@ def update_room_status(room_id: int):
     except SQLAlchemyError:
         return _database_error_response("update_room_status")
 
+    snapshots = _load_room_reservation_snapshots([room.id])
     return (
         jsonify(
             {
                 "message": "Room status updated successfully.",
-                "room": serialize_room(room),
+                "room": serialize_room(room, reservation_snapshot=snapshots.get(room.id)),
             }
         ),
         200,

@@ -62,8 +62,6 @@ export function RoomCard({ room }: { room: PublicRoom }) {
           </div>
         ) : null}
 
-        {category?.description ? <p className="room-card-desc">{category.description}</p> : null}
-
         {visibleAmenities.length > 0 ? (
           <div className="amenities-list" aria-label="Key room amenities">
             {visibleAmenities.map((item) => (

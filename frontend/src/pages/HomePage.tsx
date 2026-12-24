@@ -1,7 +1,6 @@
 import {
   ArrowRight,
   BedDouble,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -28,10 +27,18 @@ import { ErrorState, LoadingState } from "../components/common/StateFeedback";
 import { useAsyncData } from "../hooks/useAsyncData";
 import { fetchPublicBranches, fetchPublicCategories } from "../services/publicApi";
 import type { PublicBranch, PublicCategoryOption, PublicPricingPackage } from "../types/api";
-import { formatInr } from "../utils/format";
+import {
+  formatBranchCoordinates,
+  formatBranchFullAddress,
+  formatTelHref,
+  formatWhatsAppHref,
+  getAuthoritativeMapsUrl,
+  getBranchCoordinates,
+} from "../utils/branchLocation.ts";
+import { formatInr } from "../utils/format.ts";
+import { useHotelMedia } from "../context/MediaContext";
 import {
   HOTEL_BRAND_ASSETS,
-  HOTEL_GALLERY_ITEMS,
   type HotelGalleryItem,
 } from "../utils/hotelMedia";
 import { useScrollReveal } from "../utils/scrollReveal";
@@ -135,20 +142,6 @@ function summarizeCategoryVariantGroup(
   };
 }
 
-function formatTelHref(rawPhone: string | null | undefined): string | null {
-  if (!rawPhone) return null;
-  const cleaned = rawPhone.replace(/[^\d+]/g, "");
-  return cleaned || null;
-}
-
-function formatWhatsAppHref(rawPhone: string | null | undefined): string | null {
-  if (!rawPhone) return null;
-  const digits = rawPhone.replace(/\D/g, "");
-  if (digits.length === 10) return `https://wa.me/91${digits}`;
-  if (digits.length === 12 && digits.startsWith("91")) return `https://wa.me/${digits}`;
-  return null;
-}
-
 export function HomePage() {
   const {
     data: branches,
@@ -164,6 +157,7 @@ export function HomePage() {
     reload: reloadCategories,
   } = useAsyncData((signal) => fetchPublicCategories({}, signal), []);
 
+  const { galleryItems, resolveCategoryPhoto } = useHotelMedia();
   const [galleryFilter, setGalleryFilter] = useState<GalleryCategoryFilter>("all");
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [selectedContactBranchId, setSelectedContactBranchId] = useState<number | null>(null);
@@ -188,9 +182,9 @@ export function HomePage() {
   );
 
   const filteredGallery = useMemo(() => {
-    if (galleryFilter === "all") return [...HOTEL_GALLERY_ITEMS];
-    return HOTEL_GALLERY_ITEMS.filter((item) => item.category === galleryFilter);
-  }, [galleryFilter]);
+    if (galleryFilter === "all") return [...galleryItems];
+    return galleryItems.filter((item) => item.category === galleryFilter);
+  }, [galleryFilter, galleryItems]);
 
   const activeLightboxItem =
     lightboxIndex !== null && lightboxIndex >= 0 && lightboxIndex < filteredGallery.length
@@ -233,11 +227,15 @@ export function HomePage() {
   const selectedWhatsAppHref = formatWhatsAppHref(
     selectedContactBranch?.whatsapp ?? selectedContactPhone
   );
-  const selectedMapsUrl =
-    selectedContactBranch?.google_maps_url &&
-    /^https?:\/\//i.test(selectedContactBranch.google_maps_url.trim())
-      ? selectedContactBranch.google_maps_url.trim()
-      : null;
+  const selectedMapsUrl = selectedContactBranch
+    ? getAuthoritativeMapsUrl(selectedContactBranch)
+    : null;
+  const selectedCoordsLabel = selectedContactBranch
+    ? formatBranchCoordinates(getBranchCoordinates(selectedContactBranch))
+    : null;
+  const selectedFullAddress = selectedContactBranch
+    ? formatBranchFullAddress(selectedContactBranch)
+    : "";
 
   return (
     <>
@@ -273,7 +271,7 @@ export function HomePage() {
               </p>
             </div>
             <div className="hero-actions">
-              <ButtonLink to="/categories" variant="primary" className="pill-cta-animated">
+              <ButtonLink to="/categories" variant="gold" className="pill-cta-animated">
                 Book Now
                 <ArrowRight size={17} aria-hidden="true" />
               </ButtonLink>
@@ -283,6 +281,13 @@ export function HomePage() {
                 className="btn-hero-ghost pill-cta-animated"
               >
                 Explore Rooms
+              </ButtonLink>
+              <ButtonLink
+                to="/bookings/lookup"
+                variant="secondary"
+                className="btn-hero-ghost"
+              >
+                Retrieve Booking
               </ButtonLink>
             </div>
 
@@ -307,16 +312,6 @@ export function HomePage() {
               </div>
             </div>
           </div>
-
-          <figure className="hero-media-frame" style={{ margin: 0 }}>
-            <img
-              src="/assets/ac-room-hastinapuram.jpg"
-              alt="HotelHGrand private AC room accommodation in Hyderabad"
-            />
-            <figcaption className="media-caption">
-              HotelHGrand · Flexible Hourly Luxury in Hyderabad
-            </figcaption>
-          </figure>
         </div>
       </section>
 
@@ -416,8 +411,8 @@ export function HomePage() {
               <article className="room-editorial-spread">
                 <div className="room-editorial-visual">
                   <img
-                    src="/assets/ac-room-hastinapuram.jpg"
-                    alt="HotelHGrand AC double bedroom interior"
+                    src={resolveCategoryPhoto(true).src}
+                    alt={resolveCategoryPhoto(true).alt}
                     loading="lazy"
                   />
                 </div>
@@ -428,11 +423,6 @@ export function HomePage() {
                         <span className="badge badge-ac">
                           <Snowflake size={12} aria-hidden="true" />
                           AC Rooms
-                        </span>
-                        <span className="badge badge-success">
-                          <CheckCircle2 size={12} aria-hidden="true" />
-                          {acSummary.availableRoomsCount} room
-                          {acSummary.availableRoomsCount === 1 ? "" : "s"} open
                         </span>
                       </div>
                       {acSummary.startingPrice !== null ? (
@@ -472,7 +462,7 @@ export function HomePage() {
                     <span className="rate-subtext">2 guests included · Max 4 (+₹300/extra)</span>
                     <ButtonLink
                       to="/categories?ac=ac"
-                      variant="primary"
+                      variant="gold"
                       size="sm"
                       className="pill-cta-animated"
                     >
@@ -487,8 +477,8 @@ export function HomePage() {
               <article className="room-editorial-spread room-editorial-spread-reverse">
                 <div className="room-editorial-visual">
                   <img
-                    src="/assets/non-ac-room-hastinapuram.jpg"
-                    alt="HotelHGrand Non-AC double bedroom interior"
+                    src={resolveCategoryPhoto(false).src}
+                    alt={resolveCategoryPhoto(false).alt}
                     loading="lazy"
                   />
                 </div>
@@ -499,11 +489,6 @@ export function HomePage() {
                         <span className="badge badge-non-ac">
                           <Wind size={12} aria-hidden="true" />
                           Non-AC Rooms
-                        </span>
-                        <span className="badge badge-success">
-                          <CheckCircle2 size={12} aria-hidden="true" />
-                          {nonAcSummary.availableRoomsCount} room
-                          {nonAcSummary.availableRoomsCount === 1 ? "" : "s"} open
                         </span>
                       </div>
                       {nonAcSummary.startingPrice !== null ? (
@@ -545,7 +530,7 @@ export function HomePage() {
                     <span className="rate-subtext">2 guests included · Max 4 (+₹300/extra)</span>
                     <ButtonLink
                       to="/categories?ac=non_ac"
-                      variant="primary"
+                      variant="gold"
                       size="sm"
                       className="pill-cta-animated"
                     >
@@ -915,19 +900,12 @@ export function HomePage() {
                       </div>
                       <div>
                         <div className="field-label">Address</div>
-                        <span>
-                          {[
-                            selectedContactBranch.address,
-                            selectedContactBranch.city,
-                            selectedContactBranch.state,
-                            selectedContactBranch.country,
-                          ]
-                            .filter(Boolean)
-                            .join(", ")}
-                          {selectedContactBranch.postal_code
-                            ? ` - ${selectedContactBranch.postal_code}`
-                            : ""}
-                        </span>
+                        <span>{selectedFullAddress}</span>
+                        {selectedCoordsLabel ? (
+                          <div className="rate-subtext" style={{ marginTop: "4px" }}>
+                            Verified Coordinates: {selectedCoordsLabel}
+                          </div>
+                        ) : null}
                       </div>
                     </div>
                   </div>
@@ -996,18 +974,18 @@ export function HomePage() {
                 <div className="discovery-actions">
                   <ButtonLink
                     to={`/categories?branch_id=${selectedContactBranch.id}`}
-                    variant="primary"
+                    variant="gold"
                     className="pill-cta-animated"
                   >
                     Book Now
                     <ArrowRight size={17} aria-hidden="true" />
                   </ButtonLink>
                   <ButtonLink
-                    to="/categories"
+                    to="/bookings/lookup"
                     variant="secondary"
                     className="btn-hero-ghost pill-cta-animated"
                   >
-                    Explore Rooms
+                    Retrieve Booking
                   </ButtonLink>
                 </div>
               </div>

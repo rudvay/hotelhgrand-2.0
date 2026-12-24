@@ -4,6 +4,7 @@ import type { RoomStatus, StaffRoom } from "../../types/api";
 import {
   canManuallyUpdateRoomStatus,
   doesRoomStatusTransitionRequireConfirmation,
+  formatBookingDateTime,
   getAllowedManualRoomStatusTargets,
   getPrimaryRoomStatusAction,
   getRoomStatusLabel,
@@ -337,9 +338,25 @@ export function RoomStatusActionsPanelView({
                         </td>
                         <td>{formatRoomFloor(room.floor)}</td>
                         <td>
-                          <span className={`badge ${getRoomStatusBadgeClass(room.status)}`}>
-                            {getRoomStatusLabel(room.status)}
-                          </span>
+                          <div className="ops-inline-badges">
+                            <span className={`badge ${getRoomStatusBadgeClass(room.status)}`}>
+                              {getRoomStatusLabel(room.status)}
+                            </span>
+                            {room.is_reserved ? (
+                              <span className="badge badge-gold">Reserved Slot</span>
+                            ) : null}
+                          </div>
+                          {room.next_confirmed_booking ? (
+                            <div className="ops-cell-secondary" style={{ marginTop: "4px" }}>
+                              Next: {room.next_confirmed_booking.booking_reference} ·{" "}
+                              {formatBookingDateTime(room.next_confirmed_booking.check_in_at)}
+                            </div>
+                          ) : null}
+                          {room.active_checked_in_booking ? (
+                            <div className="ops-cell-secondary" style={{ marginTop: "4px" }}>
+                              Checked in: {room.active_checked_in_booking.booking_reference}
+                            </div>
+                          ) : null}
                         </td>
                         <td>
                           {editable && selectedDraft ? (
@@ -424,11 +441,26 @@ export function RoomStatusActionsPanelView({
                       <span className={`badge ${getRoomStatusBadgeClass(room.status)}`}>
                         {getRoomStatusLabel(room.status)}
                       </span>
+                      {room.is_reserved ? (
+                        <span className="badge badge-gold">Reserved Slot</span>
+                      ) : null}
                       {!room.is_active ? (
                         <span className="badge badge-neutral">Inactive</span>
                       ) : null}
                     </div>
                   </div>
+
+                  {room.next_confirmed_booking ? (
+                    <div className="ops-cell-secondary">
+                      Next reserved: {room.next_confirmed_booking.booking_reference} ·{" "}
+                      {formatBookingDateTime(room.next_confirmed_booking.check_in_at)}
+                    </div>
+                  ) : null}
+                  {room.active_checked_in_booking ? (
+                    <div className="ops-cell-secondary">
+                      Active stay: {room.active_checked_in_booking.booking_reference}
+                    </div>
+                  ) : null}
 
                   {room.notes ? (
                     <div className="ops-cell-secondary">Note: {room.notes}</div>

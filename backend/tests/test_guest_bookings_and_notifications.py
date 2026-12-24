@@ -222,8 +222,11 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
 
     def test_successful_guest_booking_and_non_overlapping_slot_reuse(self):
         # 1. Create confirmed online guest booking via ISO schedule without JWT
-        ci_1 = datetime(2026, 12, 20, 4, 30, tzinfo=timezone.utc)  # 10:00 IST
+        ci_1 = (datetime.now(timezone.utc) + timedelta(days=3)).replace(
+            hour=4, minute=30, second=0, microsecond=0
+        )  # 10:00 IST
         co_1 = ci_1 + timedelta(hours=3)  # 13:00 IST
+        booking_date_ist = (ci_1 + timedelta(hours=5, minutes=30)).date().isoformat()
         resp = self.client.post(
             "/api/public/bookings",
             json={
@@ -313,7 +316,7 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
                 "branch_id": self.branch_hyd.id,
                 "room_id": self.room_hyd_101.id,
                 "booking_type": "hourly",
-                "booking_date": "2026-12-20",
+                "booking_date": booking_date_ist,
                 "start_time": "14:00",  # 14:00 IST -> 16:00 IST (does not overlap 10:00-13:00 IST)
                 "duration": 2,
                 "guest_count": 1,
@@ -336,8 +339,11 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
     def test_guest_booking_validation_room_branch_pricing_and_source_boundaries(self):
         # Test validation boundaries independently of rate limits (rate limits have a dedicated test)
         self.app.config["PUBLIC_BOOKING_RATE_LIMIT_ENABLED"] = False
-        ci = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc).isoformat()
-        co = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc).isoformat()
+        ci_dt = (datetime.now(timezone.utc) + timedelta(days=4)).replace(
+            hour=10, minute=0, second=0, microsecond=0
+        )
+        ci = ci_dt.isoformat()
+        co = (ci_dt + timedelta(hours=2)).isoformat()
         base = {
             "full_name": "Guest Tester",
             "email": "tester@example.com",
@@ -424,13 +430,16 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
         )
 
     def test_guest_customer_resolution_reuse_collisions_and_staff_rejection(self):
-        ci_1 = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
+        base_day = (datetime.now(timezone.utc) + timedelta(days=5)).replace(
+            hour=10, minute=0, second=0, microsecond=0
+        )
+        ci_1 = base_day
         co_1 = ci_1 + timedelta(hours=2)
-        ci_2 = datetime(2026, 12, 22, 14, 0, tzinfo=timezone.utc)
+        ci_2 = base_day.replace(hour=14)
         co_2 = ci_2 + timedelta(hours=2)
         expected_error_message = (
             "Unable to proceed with the provided contact details. "
-            "Please verify your email and phone number or contact the hotel front desk."
+            "Please verify your name, email address, and phone number or contact the hotel front desk."
         )
 
         # 1. Existing passwordless guest matching both email + phone reuses User without overwriting User.full_name
@@ -490,28 +499,11 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
         db.session.commit()
 
         conflict_cases = [
-            # Password-protected customer account (exact email + phone match MUST still be rejected)
+            # Password-protected customer account (MUST still be rejected)
             (
                 "password_protected_customer_match",
                 "registered.cust@example.com",
                 "+91-9111100001",
-            ),
-            # Partial mismatch on existing passwordless customer
-            (
-                "partial_contact_mismatch",
-                "repeat.walkin@example.com",
-                "+91-9999900099",
-            ),
-            (
-                "partial_contact_mismatch",
-                "someone.else@example.com",
-                "+91-9111100088",
-            ),
-            # Email belongs to User A and phone belongs to User B
-            (
-                "cross_user_contact_conflict",
-                "repeat.walkin@example.com",
-                "+91-9222200002",
             ),
             # Staff account emails (owner and branch manager)
             (
@@ -3032,12 +3024,12 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
             1,
         )
 
-        # 4) Same canonical phone + different email -> 409 guest_contact_unavailable
+        # 4) Same canonical phone + updated email -> 201 Created (contact update permitted)
         diff_email_resp = self.client.post(
             "/api/public/bookings",
             json={
-                "full_name": "Imposter",
-                "email": "other.person@example.com",
+                "full_name": "Kiran Rao",
+                "email": "kiran.updated@example.com",
                 "phone": "+919876543210",
                 "branch_id": self.branch_hyd.id,
                 "room_id": self.room_hyd_101.id,
@@ -3046,25 +3038,31 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
                 "check_out_at": co_3.isoformat(),
             },
         )
-        self.assertEqual(diff_email_resp.status_code, 409)
-        self.assertEqual(diff_email_resp.get_json()["error"], "guest_contact_unavailable")
+        self.assertEqual(diff_email_resp.status_code, 201)
+        self.assertEqual(
+            diff_email_resp.get_json()["booking"]["guest"]["email"],
+            "kiran.updated@example.com",
+        )
 
-        # 5) Same email + different phone -> 409 guest_contact_unavailable
+        # 5) Same updated email + updated phone -> 201 Created (phone update permitted)
         diff_phone_resp = self.client.post(
             "/api/public/bookings",
             json={
                 "full_name": "Kiran Rao",
-                "email": "kiran.rao@example.com",
+                "email": "kiran.updated@example.com",
                 "phone": "+919876543219",
                 "branch_id": self.branch_hyd.id,
                 "room_id": self.room_hyd_101.id,
                 "booking_type": "hourly",
-                "check_in_at": ci_3.isoformat(),
-                "check_out_at": co_3.isoformat(),
+                "check_in_at": (ci_3 + timedelta(hours=4)).isoformat(),
+                "check_out_at": (co_3 + timedelta(hours=4)).isoformat(),
             },
         )
-        self.assertEqual(diff_phone_resp.status_code, 409)
-        self.assertEqual(diff_phone_resp.get_json()["error"], "guest_contact_unavailable")
+        self.assertEqual(diff_phone_resp.status_code, 201)
+        self.assertEqual(
+            diff_phone_resp.get_json()["booking"]["guest"]["phone"],
+            "+919876543219",
+        )
 
         # 6) International numbers (+1 US local + country) normalize to E.164 without adding +91
         us_resp = self.client.post(
@@ -3170,7 +3168,7 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
         self.assertEqual(legacy_plus.phone, "+91-98444-11122")
         self.assertIsNone(legacy_plus.phone_e164)
 
-        unpref_reject = self.client.post(
+        unpref_ok = self.client.post(
             "/api/public/bookings",
             json={
                 "full_name": "Legacy Unprefixed",
@@ -3183,10 +3181,9 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
                 "check_out_at": (co_3 + timedelta(days=1)).isoformat(),
             },
         )
-        self.assertEqual(unpref_reject.status_code, 409)
-        self.assertEqual(unpref_reject.get_json()["error"], "guest_contact_unavailable")
+        self.assertEqual(unpref_ok.status_code, 201)
 
-        col_reject = self.client.post(
+        col_ok = self.client.post(
             "/api/public/bookings",
             json={
                 "full_name": "Legacy Col A",
@@ -3195,12 +3192,11 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
                 "branch_id": self.branch_lbn.id,
                 "room_id": self.room_lbn_201.id,
                 "booking_type": "hourly",
-                "check_in_at": (ci_3 + timedelta(days=1)).isoformat(),
-                "check_out_at": (co_3 + timedelta(days=1)).isoformat(),
+                "check_in_at": (ci_3 + timedelta(days=2)).isoformat(),
+                "check_out_at": (co_3 + timedelta(days=2)).isoformat(),
             },
         )
-        self.assertEqual(col_reject.status_code, 409)
-        self.assertEqual(col_reject.get_json()["error"], "guest_contact_unavailable")
+        self.assertEqual(col_ok.status_code, 201)
 
         # 9) Legacy v1 raw-phone idempotency replay & different phone mismatch check
         ci_idem = ci_1 + timedelta(days=5)
@@ -3358,6 +3354,79 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
                 db.select(db.func.count())
                 .select_from(User)
                 .where(User.phone_e164 == "+919822233445")
+            ).scalar_one(),
+            1,
+        )
+
+    def test_case_insensitive_email_and_indian_ten_digit_phone_booking_with_idempotency(self):
+        from app.services.booking_service import resolve_or_create_guest_customer
+
+        existing_guest = User(
+            full_name="Case Phone Guest",
+            email="mixed.guest@example.com",
+            phone="+919876501234",
+            phone_e164="+919876501234",
+            role="customer",
+            branch_id=None,
+            password_hash=None,
+            is_active=True,
+        )
+        db.session.add(existing_guest)
+        db.session.commit()
+
+        matched, err = resolve_or_create_guest_customer(
+            "Case Phone Guest",
+            " MIXED.Guest@Example.COM ",
+            "9876501234",
+            phone_country="IN",
+            branch_id=self.branch_hyd.id,
+        )
+        self.assertIsNone(err)
+        self.assertIsNotNone(matched)
+        self.assertEqual(matched.id, existing_guest.id)
+
+        ci = (datetime.now(timezone.utc) + timedelta(days=3)).replace(
+            hour=9, minute=0, second=0, microsecond=0
+        )
+        co = ci + timedelta(hours=2)
+        idem_key = str(uuid.uuid4())
+        payload = {
+            "branch_id": self.branch_hyd.id,
+            "category_id": self.cat_hyd_priced.id,
+            "booking_type": "hourly",
+            "booking_source": "online",
+            "check_in_at": ci.isoformat(),
+            "check_out_at": co.isoformat(),
+            "guest_count": 2,
+            "full_name": "Indian Mobile Guest",
+            "email": "  Fresh.Guest@Example.COM ",
+            "phone": "9876504321",
+            "phone_country": "IN",
+        }
+        r1 = self.client.post(
+            "/api/public/bookings",
+            headers={"Idempotency-Key": idem_key},
+            json=payload,
+        )
+        self.assertEqual(r1.status_code, 201, r1.get_data(as_text=True))
+        ref = r1.get_json()["booking"]["booking_reference"]
+        self.assertEqual(r1.get_json()["booking"]["guest"]["email"], "fresh.guest@example.com")
+        self.assertEqual(r1.get_json()["booking"]["guest"]["phone"], "+919876504321")
+        self.assertEqual(r1.get_json()["booking"]["payment_status"], "unpaid")
+
+        r2 = self.client.post(
+            "/api/public/bookings",
+            headers={"Idempotency-Key": idem_key},
+            json=payload,
+        )
+        self.assertEqual(r2.status_code, 200)
+        self.assertTrue(r2.get_json()["idempotent_replay"])
+        self.assertEqual(r2.get_json()["booking"]["booking_reference"], ref)
+        self.assertEqual(
+            db.session.execute(
+                db.select(db.func.count())
+                .select_from(Booking)
+                .where(Booking.booking_reference == ref)
             ).scalar_one(),
             1,
         )

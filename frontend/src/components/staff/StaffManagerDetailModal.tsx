@@ -1,4 +1,4 @@
-import { Building2, Calendar, Edit3, KeyRound, Mail, Phone, Power, ShieldCheck, X } from "lucide-react";
+import { Building2, Calendar, Check, Copy, Edit3, KeyRound, Mail, Phone, Power, ShieldCheck, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { fetchBranchManager, resetBranchManagerPassword } from "../../services/staffApi.ts";
 import type { BranchManagerRecord, PublicBranch } from "../../types/api";
@@ -36,12 +36,14 @@ export function StaffManagerDetailModalView({
   const [resetBusy, setResetBusy] = useState(false);
   const [resetMessage, setResetMessage] = useState<string | null>(null);
   const [generatedTempPw, setGeneratedTempPw] = useState<string | null>(null);
+  const [copiedTempPw, setCopiedTempPw] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
 
   useEffect(() => {
     setCustomTempPw("");
     setResetMessage(null);
     setGeneratedTempPw(null);
+    setCopiedTempPw(false);
     setResetError(null);
   }, [manager?.id, isOpen]);
 
@@ -60,6 +62,7 @@ export function StaffManagerDetailModalView({
     setResetError(null);
     setResetMessage(null);
     setGeneratedTempPw(null);
+    setCopiedTempPw(false);
     try {
       const resp = await resetBranchManagerPassword(manager.id, {
         temporary_password: customTempPw.trim() || undefined,
@@ -73,6 +76,18 @@ export function StaffManagerDetailModalView({
       setResetError(err instanceof Error ? err.message : "Could not reset manager password.");
     } finally {
       setResetBusy(false);
+    }
+  };
+
+  const handleCopyTempPw = async () => {
+    if (!generatedTempPw || typeof navigator === "undefined" || !navigator.clipboard) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(generatedTempPw);
+      setCopiedTempPw(true);
+    } catch {
+      setCopiedTempPw(false);
     }
   };
 
@@ -195,8 +210,20 @@ export function StaffManagerDetailModalView({
               <div className="avail-banner avail-banner-success" role="status" style={{ marginBottom: "8px" }}>
                 <span>{resetMessage}</span>
                 {generatedTempPw ? (
-                  <div style={{ marginTop: "6px" }}>
-                    One-time temporary password: <strong className="ops-cell-mono">{generatedTempPw}</strong>
+                  <div style={{ marginTop: "8px", display: "grid", gap: "6px" }}>
+                    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
+                      <span>One-time temporary password:</span>
+                      <strong className="ops-cell-mono" data-testid="generated-temp-password">
+                        {generatedTempPw}
+                      </strong>
+                      <Button type="button" variant="secondary" size="sm" onClick={() => void handleCopyTempPw()}>
+                        {copiedTempPw ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                        {copiedTempPw ? "Copied" : "Copy"}
+                      </Button>
+                    </div>
+                    <span className="field-hint">
+                      Shown once only — copy before closing. Manager must change it on next login.
+                    </span>
                   </div>
                 ) : null}
               </div>
@@ -253,6 +280,7 @@ export interface StaffManagerDetailModalProps {
   onClose: () => void;
   onEdit: (manager: BranchManagerRecord) => void;
   onRequestStatusToggle: (manager: BranchManagerRecord) => void;
+  onPasswordResetSuccess?: (updatedManager: BranchManagerRecord) => void;
 }
 
 export function StaffManagerDetailModal({
@@ -261,6 +289,7 @@ export function StaffManagerDetailModal({
   onClose,
   onEdit,
   onRequestStatusToggle,
+  onPasswordResetSuccess,
 }: StaffManagerDetailModalProps) {
   const [freshManager, setFreshManager] = useState<BranchManagerRecord | null>(manager);
   const [loading, setLoading] = useState(false);
@@ -318,7 +347,10 @@ export function StaffManagerDetailModal({
       onClose={onClose}
       onEdit={onEdit}
       onRequestStatusToggle={onRequestStatusToggle}
-      onPasswordResetSuccess={(updated) => setFreshManager(updated)}
+      onPasswordResetSuccess={(updated) => {
+        setFreshManager(updated);
+        onPasswordResetSuccess?.(updated);
+      }}
     />
   );
 }

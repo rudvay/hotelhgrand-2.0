@@ -515,15 +515,24 @@ class TestProductCompletionBatch(unittest.TestCase):
             "/api/branches/1",
             headers=owner_headers,
             json={
-                "address": "Plot 10, Hastinapuram Main Road",
+                "address": "209, Road No. 2, Phase 4, Balaji Colony Phase 1, Hastinapuram",
+                "postal_code": "500070",
                 "phone": "8328441629",
                 "whatsapp": "8328441629",
-                "google_maps_url": "https://www.google.com/maps/place/HOTEL+H+GRAND",
+                "google_maps_url": "https://www.google.com/maps?cid=13199079978181570136",
+                "latitude": 17.3257908,
+                "longitude": 78.5574845,
             },
         )
         self.assertEqual(op_update.status_code, 200)
         self.assertEqual(op_update.get_json()["branch"]["id"], 1)
         self.assertEqual(op_update.get_json()["branch"]["name"], "Hastinapuram")
+        self.assertAlmostEqual(op_update.get_json()["branch"]["latitude"], 17.3257908, places=6)
+        self.assertAlmostEqual(op_update.get_json()["branch"]["longitude"], 78.5574845, places=6)
+        self.assertEqual(
+            op_update.get_json()["branch"]["google_maps_url"],
+            "https://www.google.com/maps?cid=13199079978181570136",
+        )
 
         # Safe deactivation blocked on Branch 1 because manager_1 is active (and active bookings if present)
         self._create_booking(branch_id=1, room_id=self.room1.id, status="confirmed", ref="HGR-BR-ACT")
